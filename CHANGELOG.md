@@ -236,3 +236,12 @@ Next: test audible local playback through a real audio output device, then pause
 - Extended the real pinned-libmpv runtime test to inspect the selected track before/after mix cleanup and explicit restoration. PASS.
 - `cargo check --locked`, full tests (118 passed / 0 failed / 33 ignored), `cargo build --locked`, and `git diff --check` PASS.
 - Rebuilt default EXE: 46,243,840 bytes; SHA-256 `6CCC8B6BF8491FB8BE434EDDEC6C4111BCF55C2D3A9FDDD5C6B9EAA639E3488A`.
+
+## 2026-11-27 — Upstream 0.7.7 integration and VOT restart
+
+- Synced the fork main to latest upstream main 6223dbcc (the v0.7.7-alpha release tag is 141a1d6; upstream main adds PR #265 database-repair safety). Updated fork main via fast-forward only.
+- Merged upstream main into feature/native-vot at e223b1a, retaining Native VOT and the upstream history/watch-history/UI/mobile/build changes. No force push, upstream push, or PR.
+- Added a Restart voice-over player-menu action after cancellation, available only for ready playback with known non-Russian source language. Added translations to all 10 locale files.
+- User confirmed the prior original-audio restoration fix returns the original audio after VOT is disabled.
+- Validation on merged 0.7.7-alpha: cargo check --locked; serial full suite 153 passed / 0 failed / 38 ignored; cargo check --locked --no-default-features; cargo build --locked; pinned-libmpv track/mix/original-audio cleanup test; locale parity 10 × 891; git diff --check all PASS. One parallel localhost range-prefetch test had a transient connection reset; isolated and serial reruns passed.
+- Default EXE: 48,838,144 bytes; SHA-256 42BEB61F952F9598177B6178D7062CF371CB526FD05AB285A6E04BBFB54330A1.

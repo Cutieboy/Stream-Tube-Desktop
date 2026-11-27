@@ -134,3 +134,16 @@ The manual mpv tests use local generated WAV/MP4 fixtures. The yt-dlp smoke test
 - [CONFIRMED] `cargo check --locked` PASS; full `cargo test --locked -- --quiet`: 118 passed, 0 failed, 33 ignored; `cargo build --locked` PASS; `git diff --check` PASS.
 - [CONFIRMED] New EXE: `target\debug\streamtube.exe`, 46,243,840 bytes, SHA-256 `6CCC8B6BF8491FB8BE434EDDEC6C4111BCF55C2D3A9FDDD5C6B9EAA639E3488A`, last write 2026-11-27 15:06:31 +03.
 - [PENDING USER VERIFICATION] Close the previous app instance, launch the new EXE, let VOT become active, then cancel it. Confirm original audio becomes audible again. No commit/push/PR.
+
+## Upstream 0.7.7 integration + VOT restart control — 2026-11-27 22:22 +03
+
+- [CONFIRMED] Developer's release tag v0.7.7-alpha points to 141a1d6. The latest upstream main is 6223dbcc4d9a3d1474b5a64e62b4deac1f06c5a3, including the release's Google watch-history sign-in fix and PR #265 safer startup database repair.
+- [CONFIRMED] Fork origin/main was fast-forwarded from bdcab2590e96a15add4bcb8df794f0dc65f88d9b to upstream 6223dbcc. No force push. No push to upstream and no PR.
+- [CONFIRMED] Local feature/native-vot contains VOT commit 5d521ec236d606d8f02f7ae901cbd6867570b2a3 and merge commit e223b1a2ed3dec63b5cc420a0d81f96ac3763b58 from upstream/main. Feature branch push to origin is pending.
+- [FIXED] The VOT menu now shows **Restart voice-over** after cancellation when playback is ready and the original language is known to be non-Russian. It calls the existing controller start path; Russian/unknown-language cases remain non-actionable. Added translations to all 10 locale files.
+- [CONFIRMED] User previously verified that the original audio returns after VOT is disabled. The new retry menu action is compiled but awaits manual UI verification.
+- [CONFIRMED] cargo check --locked PASS; serial full test suite cargo test --locked -- --quiet --test-threads=1: **153 passed, 0 failed, 38 ignored**; cargo check --locked --no-default-features PASS; cargo build --locked PASS; pinned-libmpv pinned_libmpv_loads_tracks_builds_mix_and_cleans_up PASS; git diff --check PASS.
+- [NOTE] A parallel full-suite invocation had one transient ConnectionReset in the upstream local TCP range-prefetch test. The isolated test passed and the complete serial suite passed.
+- [CONFIRMED] Locale parity: 10 files × 891 keys, including Restart voice-over.
+- [CONFIRMED] EXE: target\debug\streamtube.exe, 48,838,144 bytes, SHA-256 42BEB61F952F9598177B6178D7062CF371CB526FD05AB285A6E04BBFB54330A1, built 2026-11-27 22:18:06 +03.
+- [PENDING] Push feature/native-vot to the fork origin, then have the user verify restart on a known non-Russian video: automatic VOT → Cancel voice-over → Restart voice-over.

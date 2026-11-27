@@ -395,3 +395,14 @@ On 2026-11-27, the current public `FOSWLY/vot.js` source was inspected:
 - Full default validation: `cargo check --locked` PASS; `cargo test --locked -- --quiet` — 118 passed / 0 failed / 33 ignored; `cargo build --locked` PASS; `git diff --check` PASS.
 - Updated EXE: `target\debug\streamtube.exe`, 46,243,840 bytes, SHA-256 `6CCC8B6BF8491FB8BE434EDDEC6C4111BCF55C2D3A9FDDD5C6B9EAA639E3488A` (2026-11-27 15:06:31 +03).
 - Await user verification of audible original audio after disabling VOT in the rebuilt app. No commit, push or PR.
+
+## 2026-11-27 22:22 +03 — Upstream 0.7.7 and restart control
+
+- feature/native-vot is now based on upstream main 6223dbcc4d9a3d1474b5a64e62b4deac1f06c5a3 (the v0.7.7-alpha release tag is 141a1d6; main includes subsequent PR #265 safer database repair). Fork origin/main was fast-forwarded to the same upstream commit.
+- Feature implementation commit: 5d521ec; upstream merge commit: e223b1a. Upstream player changes were preserved alongside VOT; in particular, Player::play retains upstream remember_played and autoplay_next logic and adds VOT cancellation/reset.
+- After VOT cancellation, a ready video with known non-Russian source language now exposes a clickable Restart voice-over action. It uses the existing controller start path, keeps per-video automatic deduplication semantics, and does not make the action available for Russian/unknown language cases.
+- Added the restart string to all 10 locale JSONs. Upstream locale updates are preserved; all locales now have 891 keys.
+- User confirmed the original audio returns after disabling VOT. Retry UI manual verification remains pending.
+- Merged validation: cargo check --locked PASS; serial cargo test --locked -- --quiet --test-threads=1 — 153 passed / 0 failed / 38 ignored; cargo check --locked --no-default-features PASS; cargo build --locked PASS; pinned libmpv mix/cleanup/aid restoration test PASS; git diff --check PASS.
+- One parallel full-suite invocation saw a transient ConnectionReset in the upstream loopback range-prefetch test; isolated test and serial full suite passed. This is recorded as a test flake, not a confirmed application regression.
+- Current EXE: target\debug\streamtube.exe, 48,838,144 bytes, SHA-256 42BEB61F952F9598177B6178D7062CF371CB526FD05AB285A6E04BBFB54330A1 (2026-11-27 22:18:06 +03).

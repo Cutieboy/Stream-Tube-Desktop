@@ -128,3 +128,16 @@
 - [x] `cargo check --locked`, full tests (118 passed / 0 failed / 33 ignored), `cargo build --locked`, and `git diff --check` PASS.
 - [x] Rebuilt `target\debug\streamtube.exe`: 46,243,840 bytes; SHA-256 `6CCC8B6BF8491FB8BE434EDDEC6C4111BCF55C2D3A9FDDD5C6B9EAA639E3488A`.
 - [ ] User verifies the rebuilt EXE restores audible original audio after disabling voice-over.
+
+## 2026-11-27 22:22 +03 — Upstream 0.7.7 sync and retry menu
+
+- [x] Update fork main by fast-forward to upstream main commit 6223dbcc (99 upstream commits). The upstream release tag is v0.7.7-alpha (141a1d6); main is newer and includes PR #265 startup DB repair safety.
+- [x] Commit local Native VOT implementation and retry UI (5d521ec).
+- [x] Merge upstream main without rebasing or rewriting history (e223b1a).
+- [x] Preserve upstream remember_played / autoplay behavior in Player::play, shared api/http request behavior, upstream locale additions and all Native VOT paths.
+- [x] Implement clickable Restart voice-over for ready playback when original language is known non-Russian; add key to all 10 locales.
+- [x] Validate merged build: check PASS, 153 tests passed / 0 failed / 38 ignored (serial), no-default check PASS, build PASS, pinned libmpv audio cleanup test PASS, locale parity 10 × 891.
+- [ ] Push feature/native-vot to the fork origin.
+- [ ] User verifies cancel → restart on a known non-Russian video.
+- [ ] Verify Russian video is skipped and video-change cancellation remains clean.
+- [ ] Commit/push/PR to upstream only if separately requested.
