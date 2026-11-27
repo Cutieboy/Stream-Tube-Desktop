@@ -15,6 +15,8 @@ mod recommend;
 mod store;
 mod ui;
 mod updater;
+#[cfg(any(test, feature = "native-vot"))]
+mod vot;
 
 use gpui_kit::*;
 

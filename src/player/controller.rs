@@ -10,6 +10,8 @@ use gpui_kit::*;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+#[cfg(feature = "native-vot")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct FrameProgress {
     presented: u64,
@@ -103,6 +105,18 @@ pub struct Player {
     pub audio_track: Option<String>,
     /// "Stats for nerds" overlay
     pub show_stats: bool,
+    #[cfg(feature = "native-vot")]
+    vot_cancel: Option<Arc<AtomicBool>>,
+    #[cfg(feature = "native-vot")]
+    vot_track_id: Arc<std::sync::Mutex<Option<i64>>>,
+    #[cfg(feature = "native-vot")]
+    vot_job_lock: Arc<std::sync::Mutex<()>>,
+    #[cfg(feature = "native-vot")]
+    vot_status: Option<String>,
+    #[cfg(feature = "native-vot")]
+    vot_auto_attempted_video_id: Option<String>,
+    #[cfg(feature = "native-vot")]
+    vot_original_audio_id: Option<i64>,
 }
 
 impl EventEmitter<PlayerEvent> for Player {}
@@ -213,6 +227,18 @@ impl Player {
             last_activity: std::time::Instant::now(),
             audio_track: None,
             show_stats: false,
+            #[cfg(feature = "native-vot")]
+            vot_cancel: None,
+            #[cfg(feature = "native-vot")]
+            vot_track_id: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(feature = "native-vot")]
+            vot_job_lock: Arc::new(std::sync::Mutex::new(())),
+            #[cfg(feature = "native-vot")]
+            vot_status: None,
+            #[cfg(feature = "native-vot")]
+            vot_auto_attempted_video_id: None,
+            #[cfg(feature = "native-vot")]
+            vot_original_audio_id: None,
         }
         .with_cx(cx)
     }
@@ -705,10 +731,390 @@ impl Player {
                 super::shorts_preload::suspend();
             }
             cx.emit(PlayerEvent::PlaybackReadyChanged);
+            #[cfg(feature = "native-vot")]
+            if ready {
+                self.maybe_start_automatic_vot(cx);
+            }
         }
     }
 
+    #[cfg(feature = "native-vot")]
+    fn maybe_start_automatic_vot(&mut self, cx: &mut Context<Self>) {
+        let Some(video) = self.video.clone() else { return };
+        if self.vot_auto_attempted_video_id.as_deref() == Some(video.id.as_str()) {
+            return;
+        }
+        if self.vot_status.is_some() {
+            return;
+        }
+
+        let language = self
+            .streams
+            .as_ref()
+            .and_then(|streams| streams.original_language.clone());
+        match crate::vot::needs_russian_voice_over(language.as_deref()) {
+            Some(false) => {
+                self.vot_auto_attempted_video_id = Some(video.id);
+            }
+            Some(true) => {
+                self.vot_auto_attempted_video_id = Some(video.id.clone());
+                self.start_vot_translation(&video.id, cx);
+            }
+            None => {
+                // Innertube/HLS metadata did not identify the original language.
+                // Ask the already-configured yt-dlp backend for its metadata before
+                // deciding; never infer a language from the title or UI locale.
+                self.vot_auto_attempted_video_id = Some(video.id.clone());
+                let detecting_status = translate("Detecting source language…").to_string();
+                self.vot_status = Some(detecting_status.clone());
+                let video_id = video.id.clone();
+                let lookup_video_id = video_id.clone();
+                let serial = self.load_serial;
+                cx.spawn(async move |this, cx| {
+                    let result = blocking(move || streams::ytdlp_streams(&lookup_video_id)).await;
+                    let _ = this.update(cx, |player, cx| {
+                        if player.load_serial != serial
+                            || player.vot_status.as_deref() != Some(detecting_status.as_str())
+                            || !player.video.as_ref().is_some_and(|current| current.id == video_id)
+                        {
+                            return;
+                        }
+                        match result {
+                            Ok(info) => {
+                                let language = info.original_language.clone();
+                                if let Some(current) = player.streams.as_mut() {
+                                    Arc::make_mut(current).original_language = language.clone();
+                                }
+                                match crate::vot::needs_russian_voice_over(language.as_deref()) {
+                                    Some(true) => player.start_vot_translation(&video_id, cx),
+                                    Some(false) => player.vot_status = None,
+                                    None => {
+                                        player.vot_status = None;
+                                        toast(cx, "Could not detect the original audio language; automatic Russian voice-over was skipped.");
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                player.vot_status = None;
+                                toast(cx, "Could not detect the original audio language; automatic Russian voice-over was skipped.");
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    #[cfg(feature = "native-vot")]
+    pub fn vot_status(&self) -> Option<&str> {
+        self.vot_status.as_deref()
+    }
+
+    #[cfg(feature = "native-vot")]
+    pub fn can_restart_vot_translation(&self) -> bool {
+        self.vot_status.is_none()
+            && self.playback_ready
+            && self.video.is_some()
+            && self
+                .streams
+                .as_ref()
+                .and_then(|streams| streams.original_language.as_deref())
+                .and_then(|language| crate::vot::needs_russian_voice_over(Some(language)))
+                == Some(true)
+    }
+
+    #[cfg(feature = "native-vot")]
+    pub fn restart_vot_translation(&mut self, cx: &mut Context<Self>) {
+        if !self.can_restart_vot_translation() {
+            return;
+        }
+        if let Some(video_id) = self.video.as_ref().map(|video| video.id.clone()) {
+            self.start_vot_translation(&video_id, cx);
+        }
+    }
+
+    #[cfg(feature = "native-vot")]
+    pub fn cancel_vot_translation(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.vot_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        let track_id = self
+            .vot_track_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let original_audio_id = self.vot_original_audio_id.take();
+        if let Some(mpv) = &self.mpv {
+            // Queue graph reset, translated-track removal and explicit original
+            // track restoration on mpv's event thread, before any stop/reload.
+            let _ = mpv.command(&["set", "lavfi-complex", ""]);
+            if let Some(track_id) = track_id {
+                let _ = mpv.command(&["audio-remove", &track_id.to_string()]);
+            }
+            if let Some(original_audio_id) = original_audio_id {
+                let _ = mpv.select_audio_track(original_audio_id);
+            }
+        }
+        self.vot_status = None;
+        cx.notify();
+    }
+
+    #[cfg(feature = "native-vot")]
+    pub fn start_vot_translation(&mut self, expected_video_id: &str, cx: &mut Context<Self>) {
+        let Some(video) = self.video.clone() else {
+            toast(cx, "Open a video before requesting voice-over.");
+            return;
+        };
+        if video.id != expected_video_id {
+            toast(cx, "The current video changed; the stale voice-over request was skipped.");
+            return;
+        }
+        let Some(mpv) = self.mpv.clone() else {
+            toast(cx, "The video player is not ready yet.");
+            return;
+        };
+
+        self.cancel_vot_translation(cx);
+        if !mpv.tracks_ready() {
+            let waiting_status = translate("Waiting for audio tracks…").to_string();
+            self.vot_status = Some(waiting_status.clone());
+            let expected_video_id = expected_video_id.to_owned();
+            let wait_mpv = mpv.clone();
+            cx.spawn(async move |this, cx| {
+                let ready = blocking(move || {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !wait_mpv.tracks_ready() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    wait_mpv.tracks_ready()
+                })
+                .await;
+                let _ = this.update(cx, |player, cx| {
+                    if player.video.as_ref().is_none_or(|video| video.id != expected_video_id)
+                        || player.vot_status.as_deref() != Some(waiting_status.as_str())
+                    {
+                        return;
+                    }
+                    if ready {
+                        player.start_vot_translation(&expected_video_id, cx);
+                    } else {
+                        player.vot_status = None;
+                        toast(cx, "Audio tracks did not become ready; automatic voice-over was skipped.");
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let source_language = self
+            .streams
+            .as_ref()
+            .and_then(|streams| streams.original_language.clone());
+        let tracks = mpv.tracks();
+        let original_audio_id = tracks
+            .iter()
+            .find(|track| {
+                track.track_type == "audio"
+                    && !track.external
+                    && source_language.as_deref().is_some_and(|source| {
+                        let source = source.split(['-', '_']).next().unwrap_or(source);
+                        track.language.as_deref().is_some_and(|language| {
+                            let language = language.split(['-', '_']).next().unwrap_or(language);
+                            language.eq_ignore_ascii_case(source)
+                        })
+                    })
+            })
+            .or_else(|| {
+                tracks
+                    .iter()
+                    .find(|track| track.track_type == "audio" && track.selected && !track.external)
+            })
+            .map(|track| track.id);
+        let Some(original_audio_id) = original_audio_id else {
+            toast(cx, "Could not identify the original audio track.");
+            return;
+        };
+
+        self.vot_original_audio_id = Some(original_audio_id);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.vot_cancel = Some(cancel.clone());
+        self.vot_status = Some(translate("Sending translation request…").to_string());
+        let video_id = video.id.clone();
+        // The requested voice-over language is intentionally independent of the
+        // interface language: this automatic mode always translates into Russian.
+        let target_language = "ru".to_owned();
+        let duration_secs = video
+            .duration_secs
+            .or_else(|| self.streams.as_ref().map(|streams| streams.length_secs))
+            .unwrap_or(self.duration.max(0.0) as u64);
+        let request = crate::vot::TranslationRequest {
+            video_id: video_id.clone(),
+            video_url: format!("https://www.youtube.com/watch?v={}", video.id),
+            duration_secs,
+            source_language,
+            target_language: target_language.clone(),
+            video_title: video.title.clone(),
+        };
+        let mpv_worker = mpv.clone();
+        let mpv_cleanup = mpv.clone();
+        let cancel_worker = cancel.clone();
+        let cancel_check = cancel.clone();
+        let job_lock = self.vot_job_lock.clone();
+        let worker_track_id = self.vot_track_id.clone();
+        let callback_track_id = self.vot_track_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = blocking(move || -> anyhow::Result<i64> {
+                // Serialize mpv graph ownership across cancelled/restarted VOT jobs.
+                // A replacement job cannot install its graph until the previous
+                // worker has completed cancellation and track cleanup.
+                let _job_guard = job_lock
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if cancel_worker.load(Ordering::SeqCst) {
+                    anyhow::bail!("cancelled");
+                }
+                let audio_url = crate::vot::translate_video(&request, &cancel_worker)?;
+                if cancel_worker.load(Ordering::SeqCst) {
+                    anyhow::bail!("cancelled");
+                }
+
+                let track = mpv_worker.add_external_audio_track_and_wait(
+                    &audio_url,
+                    "Stream Tube voice-over",
+                    &target_language,
+                    Duration::from_secs(20),
+                )?;
+                if cancel_worker.load(Ordering::SeqCst) {
+                    let _ = mpv_worker.command(&["audio-remove", &track.id.to_string()]);
+                    anyhow::bail!("cancelled");
+                }
+                *worker_track_id
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(track.id);
+
+                let mix_result = mpv_worker.set_translation_mix_graph_blocking(
+                    original_audio_id,
+                    track.id,
+                    0.22,
+                    1.0,
+                    true,
+                    Duration::from_secs(15),
+                );
+                if let Err(error) = mix_result {
+                    let mut active = worker_track_id
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if *active == Some(track.id) {
+                        *active = None;
+                    }
+                    drop(active);
+                    let _ = mpv_worker.cleanup_translation_audio_blocking(
+                        track.id,
+                        Duration::from_secs(10),
+                    );
+                    let _ = mpv_worker.select_audio_track_blocking(
+                        original_audio_id,
+                        Duration::from_secs(10),
+                    );
+                    return Err(error);
+                }
+
+                if cancel_worker.load(Ordering::SeqCst) {
+                    let owns_track = {
+                        let mut active = worker_track_id
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if *active == Some(track.id) {
+                            *active = None;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    // The UI cancellation path already queued cleanup and aid
+                    // restoration when it took ownership of this track slot.
+                    // Avoid a second late cleanup that could undo that restore.
+                    if owns_track {
+                        let _ = mpv_worker.cleanup_translation_audio_blocking(
+                            track.id,
+                            Duration::from_secs(10),
+                        );
+                        let _ = mpv_worker.select_audio_track_blocking(
+                            original_audio_id,
+                            Duration::from_secs(10),
+                        );
+                    }
+                    anyhow::bail!("cancelled");
+                }
+                Ok(track.id)
+            })
+            .await;
+
+            let stale_cleanup = mpv_cleanup.clone();
+            let _ = this.update(cx, |player, cx| {
+                let is_current = player
+                    .vot_cancel
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &cancel_check))
+                    && player.video.as_ref().is_some_and(|current| current.id == video_id);
+
+                if !is_current {
+                    if let Ok(track_id) = result {
+                        // A stale callback may run after a replacement job has
+                        // already installed its graph. Only clear the graph if
+                        // this stale track still owns the shared slot.
+                        let owns_track = {
+                            let mut active = callback_track_id
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if *active == Some(track_id) {
+                                *active = None;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if owns_track {
+                            let _ = stale_cleanup.command(&["set", "lavfi-complex", ""]);
+                            let _ = stale_cleanup.command(&["audio-remove", &track_id.to_string()]);
+                        }
+                    }
+                    return;
+                }
+
+                match result {
+                    Ok(_track_id) => {
+                        player.vot_status = Some(translate("Voice-over active").to_string());
+                        toast(cx, "Translated voice-over is ready.");
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        player.vot_cancel = None;
+                        player.vot_original_audio_id = None;
+                        player.vot_status = None;
+                        if message.contains("cancelled") {
+                            // Cancellation is expected when the video changes or playback stops.
+                        } else {
+                            toast(cx, "Voice-over failed. Check the network, yt-dlp and VOT configuration.");
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn play(&mut self, video: VideoItem, start: Option<f64>, cx: &mut Context<Self>) {
+        #[cfg(feature = "native-vot")]
+        {
+            self.cancel_vot_translation(cx);
+            self.vot_auto_attempted_video_id = None;
+        }
         self.playback_timing = std::env::var_os("STREAMTUBE_PLAYBACK_TIMING").map(|_| ("open", Instant::now()));
         self.keyboard_feedback = None;
         self.preloaded_until = 0.0;
@@ -1451,6 +1857,8 @@ impl Player {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "native-vot")]
+        self.cancel_vot_translation(cx);
         self.playback_timing = None;
         self.keyboard_feedback = None;
         self.preloaded_until = 0.0;

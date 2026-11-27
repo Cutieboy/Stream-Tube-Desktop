@@ -838,5 +838,13 @@
   "{0} hours": "{0} ч",
   "{0} minute": "{0} мин",
   "{0} minutes": "{0} мин",
-  "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "Импортировано подписок {0}, записей истории {1}, плейлистов {2} (видео {3})"
+  "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "Импортировано подписок {0}, записей истории {1}, плейлистов {2} (видео {3})",
+  "AI voice-over (Yandex)": "ИИ-озвучка (Яндекс)",
+  "Restart voice-over": "Повторить озвучку",
+  "Cancel voice-over": "Остановить озвучку",
+  "Sending translation request…": "Отправка запроса на перевод…",
+  "Voice-over active": "Перевод активен",
+  "Send video and audio to Yandex?": "Отправить видео и аудио в Яндекс?",
+  "Send to Yandex": "Отправить в Яндекс",
+  "To create a voice-over, Stream Tube will send the video URL to Yandex (api.browser.yandex.ru). If the service requests it, yt-dlp will extract the original audio and Stream Tube will upload that audio to Yandex. Yandex will return a translated audio stream URL, which mpv will load.\n\nVideo: {0}\nURL: {1}\n\nNo video URL or audio is sent before you confirm.": "Для создания озвучки Stream Tube отправит ссылку на видео в Яндекс (api.browser.yandex.ru). Если сервис запросит исходное аудио, yt-dlp извлечёт его, а Stream Tube загрузит его в Яндекс. Яндекс вернёт ссылку на переведённую аудиодорожку, которую откроет mpv.\n\nВидео: {0}\nСсылка: {1}\n\nДо вашего подтверждения ссылка и аудио не отправляются."
 }

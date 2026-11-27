@@ -1,0 +1,136 @@
+# Current Status — Stream Tube Native VOT
+
+Updated: 2026-11-27 14:31 +03
+
+## State
+
+**Native VOT is enabled by default and automatic Russian voice-over is implemented.** When playback becomes ready, Stream Tube checks the detected original audio language; Russian videos are skipped, while non-Russian videos are sent to Yandex without a per-video confirmation. If Yandex returns `AUDIO_REQUESTED`, the client automatically extracts and uploads source audio. Translation target is always Russian, independent of UI language. Stop/video changes cancel work and clean the translated track. The user explicitly authorized this data flow.
+
+- Repository: `Cutieboy/Stream-Tube-Desktop`
+- Workspace: `D:\Develop\Stream-Tube-Desktop`
+- Branch: `feature/native-vot`
+- Base HEAD: `60ba2443fa0afef9f5a33c4dae80f1ab97edf7e6`; working changes remain uncommitted.
+- `origin` is the fork; `upstream` is the original repository.
+- No commit, push, PR or upstream write.
+
+## Implemented
+
+- `src/vot.rs`: provider-neutral request/state machine, chunk sequencing, translation-ID checks, cancellation and final-chunk validation.
+- `src/vot/proto.rs`: protobuf encoding/decoding for session, translation and audio requests; HMAC-SHA256 and signed Vtrans headers.
+- `src/vot/audio.rs`: bounded yt-dlp stdout streaming, one-chunk lookahead, bounded stderr drain, process-tree cancellation, app-configured downloader/proxy/IPv4 and serial retries.
+- `src/vot/provider.rs`: direct Yandex client, session cache, translation/audio requests, status mapping, bounded polling and `AUDIO_REQUESTED` audio upload orchestration.
+- `src/api/http.rs`: feature/test-gated binary POST/PUT helper using the shared app HTTP agent and response-size/time limits.
+- `src/player/mpv.rs`: owned track-list snapshots, async command-reply routing, HTTPS external audio add/remove, added-track ID discovery, mix graph and cleanup.
+- `src/player/controller.rs`: playback-ready language gate, yt-dlp metadata fallback, automatic Russian translation, original-track matching, GPUI blocking-executor integration, cancellation and serialized active-track ownership.
+- `src/player/view.rs`: automatic-mode status row; while a translation is active, the row offers cancellation. No per-video confirmation is shown.
+- `src/i18n/locales/*.json`: matching message keys across all 10 locales; non-Russian locales use English fallback strings.
+
+## Yandex protocol configuration
+
+- Direct API origin: `https://api.browser.yandex.ru`; optional override: `STREAMTUBE_VOT_API_ORIGIN`.
+- Component version: `26.11.1.1124`.
+- User-Agent matches the current public `FOSWLY/vot.js` configuration.
+- The current public HMAC constant is pinned from `packages/shared/src/data/config.ts` in `FOSWLY/vot.js` (upstream config reports package version 3.2.5). `STREAMTUBE_VOT_CLIENT_KEY` remains an optional override for key rotation; it is not required for the default build.
+- Source: https://github.com/FOSWLY/vot.js/blob/main/packages/shared/src/data/config.ts
+- No OAuth/Lively Voice path, worker or media-proxy routing is used.
+
+## Automatic data flow
+
+The user explicitly authorized automatic processing of all non-Russian videos. At playback-ready, the client reads `StreamInfo.original_language`; if absent, it queries yt-dlp metadata. It does not guess from the title or interface language. Russian videos are skipped. For other detected languages, the app sends the YouTube URL to `api.browser.yandex.ru`; if Yandex returns `AUDIO_REQUESTED`, yt-dlp streams original audio and the client uploads bounded chunks. No worker or media-proxy route is configured. The translated audio URL is loaded into mpv.
+
+The target language is fixed to `ru`. Mixing currently uses original gain 0.22, translated gain 1.0 and sidechain ducking. The menu item is informational while idle and offers cancellation while a translation is active.
+
+## Pinned libmpv runtime
+
+- Source of truth: `.github/workflows/windows.yml`.
+- Release: `shinchiro/mpv-winbuild-cmake` tag `20261111`.
+- Archive SHA-256: `273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452`.
+- DLL version: `v0.42.0-38-gbcde6b93c`; SHA-256: `88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b`.
+- Local DLL: `third_party/mpv/libmpv-2.dll` (ignored by Git).
+
+## Historical verification before automatic mode — 2026-11-27 (superseded)
+
+| Check | Result |
+|---|---|
+| `cargo check --locked --features native-vot` | PASS after controller job-serialization change |
+| `cargo test --locked --features native-vot -- --quiet` | PASS: 117 passed, 0 failed, 33 ignored |
+| `cargo build --locked --features native-vot` | PASS; `target\debug\streamtube.exe`, 46,207,488 bytes; SHA-256 `4309B3E910AD79EB4AB69329C0A30502E5417FD5F5EB381E37E7B4E3D233F9B3` |
+| Default `cargo check --locked` | PASS |
+| Default `cargo test --locked` | PASS: 117 passed, 0 failed, 33 ignored |
+| Locale JSON parse/key parity | PASS: 10 files, 844 keys each |
+| Live Yandex session-create smoke test | PASS via `AppHttpTransport`; random UUID + module only; no media |
+| Targeted rustfmt for `src/vot*.rs` modules | PASS |
+| `git diff --check` | PASS; only line-ending normalization notices |
+| Four manual real-libmpv runtime tests | PASS: track/mix/cleanup, muted WASAPI, low-volume WASAPI lifecycle, synthetic A/V + 30 avsync samples (max 33.3 ms) |
+
+The manual mpv tests use local generated WAV/MP4 fixtures. The yt-dlp smoke test extracted one public video to memory only. The live Yandex session-create smoke test passed through the app HTTP transport after fixing URL normalization; it sent only a random UUID and module identifier. No video URL, source audio, translation request, audio upload, worker call or user-media transfer has been sent.
+
+## Historical remaining gates (superseded by automatic-mode work below)
+
+1. Signed session-create is verified through the application's own HTTP transport. Translation creation, `AUDIO_REQUESTED` audio upload, polling and `FINISHED` response handling still need live validation.
+2. Do not send a real video URL or audio until the user explicitly approves the exact test/video after seeing the in-app disclosure.
+3. Add persistent opt-in, dedicated target-language and gain controls, richer progress, and clearer error categories.
+4. Verify rendered video + WASAPI synchronization on the actual desktop surface, network buffering/stalls, cancellation during active playback and long-duration stability.
+5. No commit, push, PR or upstream write without separate approval.
+
+## Historical safety constraints (superseded by the user's explicit automatic-mode authorization)
+
+- Keep `native-vot` disabled by default.
+- No provider call at app startup.
+- No URL/audio transfer before per-video confirmation.
+- Never log the public HMAC value, session secret, signed headers, raw media or URL query values.
+- Keep worker/media-proxy and OAuth/Lively Voice out of this direct-provider path.
+- Do not run global `cargo fmt`; pre-existing repository formatting drift exists. Format/check changed VOT files selectively.
+
+
+## Continuity checkpoint — 2026-11-27 12:46 +03
+
+- Re-read project README, canonical handoff/status/tasks/changelog/VOT integration notes, global `D:\Develop\PROJECTS_INDEX.md`, global `D:\Develop\AGENT_RULES.md` §17 and the canonical tool registry `D:\Develop\Cognitive Bridge\CHATGPT_TOOL_ROUTING.md`. The assumed path `D:\Develop\CHATGPT_TOOL_ROUTING.md` does not exist; the actual registry is in the Cognitive Bridge folder.
+- Current Git: branch `feature/native-vot`; HEAD `60ba2443fa0afef9f5a33c4dae80f1ab97edf7e6`; origin is Cutieboy fork; upstream is Avaneesh-Inamdar original. 17 tracked modified files + 9 untracked files; no commit/push/PR.
+- `git diff --check` exit 0. Only LF→CRLF notices for `docs/vot/INTEGRATION_NOTES.md`, `src/api/http.rs`, `src/player/mpv.rs`.
+- Feature EXE: `target\debug\streamtube.exe`, 46,207,488 bytes, SHA-256 `4309B3E910AD79EB4AB69329C0A30502E5417FD5F5EB381E37E7B4E3D233F9B3` (2026-11-27 12:16:28).
+- Verification recorded by the latest completed project run: default and feature `cargo check --locked` PASS; both full suites 117 passed, 0 failed, 33 ignored; feature build PASS; locale parity 10 × 844; four manual pinned-libmpv tests PASS; live signed Yandex session-create through AppHttpTransport PASS with random UUID/module only.
+- `STREAMTUBE_VOT_CLIENT_KEY` absent at Process/User/Machine scopes. Not a blocker: built-in public HMAC constant is the default; environment variable is optional override only.
+- No video URL, source audio, translation request, chunk upload, worker call or user media was sent. Live session-create is not evidence that translation/upload works.
+- Remaining gates: explicit approval for exact live test video/data transfer; live translation/upload/poll/download; persistent opt-in; language/gain/progress controls; actual desktop-rendered A/V, network-stall/cancel and long-duration tests.
+- Remote Desktop Commander initially reported Mechrevo Offline; UPA listeners were already healthy on 57860/8768/8766 and CognitiveOS recovered without restart. No duplicate tunnel started.
+
+
+## Latest verified checkpoint — 2026-11-27 13:38 +03
+
+- **Machine:** Windows 11 IoT Enterprise LTSC, build 26100. CognitiveOS-Mechrevo is operational. UPA MCP calls timed out in this session; no tunnel restart or duplicate tunnel was started.
+- **Git:** `feature/native-vot`, HEAD `60ba2443fa0afef9f5a33c4dae80f1ab97edf7e6`; origin Cutieboy fork, upstream Avaneesh-Inamdar original. Worktree intentionally dirty: 17 tracked modified files + 7 untracked paths (24 status entries). No Git mutation. `git diff --check` PASS.
+- **Current code verification:** default and `native-vot` `cargo check --locked` PASS. Offline mock pipeline test `audio_requested_translation_uploads_then_poll_reaches_ready` PASS (1/1). Live `live_yandex_session_create_smoke` PASS (1/1) through `AppHttpTransport`; random UUID + module only.
+- **Privacy boundary:** no real video URL, translation request, source audio, audio chunks, worker call or user media sent. Live translation remains blocked pending explicit approval for one exact test video and possible original-audio upload.
+- **Feature:** `native-vot` remains disabled by default. Existing feature EXE remains 46,207,488 bytes, SHA-256 `4309B3E910AD79EB4AB69329C0A30502E5417FD5F5EB381E37E7B4E3D233F9B3`; last build 12:16:28 +03, not rebuilt during this checkpoint.
+- **Source review:** UI calls `start_vot_translation` only from the per-video confirmation callback; controller rejects video-ID mismatch, cancels on stop/video change and serializes VOT jobs/track ownership. Previous four manual libmpv runtime tests remain valid and were not repeated.
+- **Next:** wait for explicit approval of a specific test video and possible audio upload; until then continue with isolated local/mock checks only. See `TASKS.md` for the live-test sequence.
+
+
+## Full regression follow-up — 2026-11-27
+
+- Default `cargo test --locked -- --quiet`: **117 passed, 0 failed, 33 ignored**.
+- Feature `cargo test --locked --features native-vot -- --quiet`: **117 passed, 0 failed, 33 ignored**.
+- `cargo build --locked --features native-vot`: exit 0; Cargo reported the target up to date. Existing EXE unchanged: 46,207,488 bytes; SHA-256 `4309B3E910AD79EB4AB69329C0A30502E5417FD5F5EB381E37E7B4E3D233F9B3`; last write 2026-11-27 12:16:28.
+- Final `git diff --check`: PASS. The full suites skipped their 33 ignored tests; four prior manual libmpv tests were not repeated. No live video URL, translation request or source-audio upload.
+
+
+## Latest automatic-mode checkpoint — 2026-11-27 14:31 +03
+
+- `native-vot` is part of Cargo defaults. Automatic trigger runs when playback becomes ready; `ru` is skipped; other known languages are sent to Yandex; unknown metadata triggers yt-dlp metadata fallback; unknown after fallback is skipped rather than guessed.
+- Target language fixed to `ru`. No per-video confirmation. `AUDIO_REQUESTED` upload is handled by the existing automatic provider orchestration. Menu idle state is informational; active state offers cancellation.
+- User-approved live video `L3YkPyaQCKc`: Yandex translation PASS (ID `500722718`, 30.23 s, audio host `vtrans.s3-private.mds.yandex.net`). A follow-up live integration test loaded that returned Yandex audio URL in pinned libmpv as external track ID 2 using a generated local WAV as the original track, activated the mix graph, then removed the track and graph: PASS.
+- Automatic-mode local tests: language gate PASS; default full suite **118 passed, 0 failed, 33 ignored**; default `cargo check --locked` PASS; `cargo check --locked --no-default-features` PASS.
+- Default EXE built: `target\\debug\\streamtube.exe`, 46,243,328 bytes, SHA-256 `A7E4CCB5306369A82F0F45F70DA2D8123036956EA0AE59E86405B6F647447830` (2026-11-27 14:31:40).
+- User has confirmed the automatic trigger and voice-over work in the actual GPUI app. Remaining: verify a Russian control video is skipped, video-change cancellation remains clean, and the latest original-audio restoration fix works after disabling VOT.
+
+
+## Latest verified checkpoint — 2026-11-27 15:06 +03
+
+- [CONFIRMED] User reports automatic Russian voice-over works in the real app. Follow-up defect: disabling/cancelling VOT removed the translated track and graph but did not reliably reselect the original mpv audio track.
+- [CONFIRMED] Root cause: `audio-add ... select` selected the external translated track. Clearing `lavfi-complex` and removing it did not guarantee that mpv restored the original `aid`.
+- [FIXED] External track is now added with `audio-add auto`, avoiding an unnecessary selection switch. Controller stores the original audio track ID and explicitly selects it (`set aid <id>`) after graph reset/removal when VOT is disabled/cancelled. Failed mix setup also restores the original selection. Worker cancellation checks shared track ownership so it does not perform a late duplicate cleanup after the UI has already restored `aid`.
+- [CONFIRMED] Real pinned-libmpv test `pinned_libmpv_loads_tracks_builds_mix_and_cleans_up` PASS. It verifies original track remains selected after `audio-add auto`, confirms graph/track cleanup alone does not select it, then verifies explicit `aid` selection restores the original track.
+- [CONFIRMED] `cargo check --locked` PASS; full `cargo test --locked -- --quiet`: 118 passed, 0 failed, 33 ignored; `cargo build --locked` PASS; `git diff --check` PASS.
+- [CONFIRMED] New EXE: `target\debug\streamtube.exe`, 46,243,840 bytes, SHA-256 `6CCC8B6BF8491FB8BE434EDDEC6C4111BCF55C2D3A9FDDD5C6B9EAA639E3488A`, last write 2026-11-27 15:06:31 +03.
+- [PENDING USER VERIFICATION] Close the previous app instance, launch the new EXE, let VOT become active, then cancel it. Confirm original audio becomes audible again. No commit/push/PR.

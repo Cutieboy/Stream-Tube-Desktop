@@ -5,6 +5,10 @@ edition = "2024"
 description = "A YouTube desktop client in Rust + GPUI with SponsorBlock, DeArrow, RYD, local subscriptions & more"
 license = "MIT"
 
+[features]
+default = ["native-vot"]
+native-vot = []
+
 [dependencies]
 gpui-kit = "0.10"
 anyhow = "1"

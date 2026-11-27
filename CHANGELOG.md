@@ -1,0 +1,238 @@
+# Changelog
+
+## 2026-11-26 — Workspace bootstrap and VOT feasibility research
+
+- Cloned the public Cutieboy fork into the canonical workspace and checked out `feature/native-vot`.
+- Configured the original Stream Tube repository as the `upstream` remote; no upstream writes were made.
+- Verified local HEAD `60ba2443fa0afef9f5a33c4dae80f1ab97edf7e6`, origin/upstream remotes and working-tree state.
+- Excluded local VOT research snapshots under `_work/` using local `.git/info/exclude`; this does not modify the upstream `.gitignore`.
+- Cloned read-only VOT research snapshots: `voice-over-translation`, `vot.js`, and `vot-cli`.
+- Confirmed that VOT has a reusable core client/provider, but some YouTube translations require downloading original audio and uploading it in chunks.
+- Identified Yandex API/session endpoints and the worker/media-proxy configuration; exact auth/routing/region behavior remains under investigation.
+- Confirmed privacy constraint: no real translation request or media upload performed.
+- Baseline `cargo check --locked` passed on Windows (exit code 0, 224.95 s; 13 dead-code warnings).
+- Confirmed Rust 1.98.0 / Cargo 1.98.0; `third_party\mpv` is absent, so runtime playback validation remains blocked.
+- `git diff --check` passed for the tracked diff.
+- No Stream Tube implementation changes, commit, push or PR.
+
+
+## 2026-11-26 — VOT protocol and audio playback research
+
+- Pinned local source revisions for the VOT extension, `vot.js`, and `vot-cli`.
+- Documented protobuf session/translation/audio-upload messages and HMAC-SHA256 session-header flow; no user credentials or secrets were recorded.
+- Confirmed that the VOT worker receives signed headers via `X-VOT-Headers`, including the per-session secret; worker is a separate trust boundary.
+- Found multiple inconsistent worker hostnames across VOT core and extension documentation; endpoint must be configurable.
+- Read-only HEAD probes show mixed current-route results; no translation API or media payload was sent.
+- Identified a single-libmpv architecture using `audio-add` + `lavfi-complex`; track-list parsing and async command completion are missing in the current wrapper.
+- FFmpeg synthetic-input mix/ducking graph test passed; libmpv runtime test is still blocked by missing `libmpv-2.dll`.
+- No application source changes, commit, push or PR.
+
+
+## 2026-11-26 — Provider-neutral state-machine prototype
+
+- Added test-only `src/vot.rs` request/chunk/reply/job-state models and provider trait.
+- Added mock provider tests for WAITING → AUDIO_REQUESTED → chunk upload → PARTIAL → READY, cancellation, mismatched IDs and invalid chunk sequences.
+- `cargo test --locked vot::tests`: 5 passed, 0 failed.
+- Formatted only the new file. Global `cargo fmt --check` reveals pre-existing formatting drift across unrelated files; no global formatting was applied.
+- No production runtime, network or playback integration yet.
+
+
+- Post-prototype `cargo check --locked` passed; targeted rustfmt check for `src/vot.rs` passed. Global rustfmt check remains blocked by existing repository-wide formatting drift.
+
+
+## 2026-11-26 — Offline protobuf/HMAC codec
+
+- Added `src/vot/proto.rs`, reachable only through the `#[cfg(test)]` VOT module.
+- Implemented schema-based protobuf session request/response, translation request/response and audio upload request/response wire support.
+- Added malformed/truncated payload checks, unknown-field skipping, exact nested audio-chunk wire fixture and HMAC-SHA256 RFC 4231 test vector.
+- Reused existing `sha2` dependency; no dependency or lockfile changes.
+- `cargo test --locked vot::`: 13 passed, 0 failed. `cargo check --locked`: PASS with 13 existing warnings. Targeted rustfmt and `git diff --check`: PASS.
+- Codec/HMAC remain offline and test-only; no static key, credentials, network calls or media transfers. No production provider/playback/UI changes, commit, push or PR.
+
+
+
+## 2026-11-26 — Native provider and streaming audio transfer (offline/mock-tested)
+
+- Added opt-in Cargo feature `native-vot`; default features remain empty and `src/main.rs` only includes VOT for tests or the explicit feature.
+- Added Yandex protobuf/HMAC provider: session create/cache, signed translation request, audio PUT, status mapping and active translation ID checks. Direct API transport uses the application's shared HTTP agent/proxy/IP preferences.
+- Added direct API configuration through `STREAMTUBE_VOT_API_ORIGIN` (default API host) and `STREAMTUBE_VOT_CLIENT_KEY`; no key is embedded in source or fixtures. Lively Voice/OAuth and worker/media-proxy paths are excluded.
+- Added bounded yt-dlp stdout-to-chunk transfer using the app's existing downloader path, proxy and IPv4 setting; stderr is drained independently and bounded; process-tree cancellation and 3-attempt serial chunk retries are implemented.
+- Added blocking `translate_video_with_audio` orchestration for initial request, one `AUDIO_REQUESTED` upload, immediate re-request and bounded WAITING/PART_CONTENT polling. It is not called by app startup or UI and must only run on a blocking/background executor.
+- Added final-chunk validation and callback from successful chunk upload into the provider-independent state machine.
+- Validation: targeted rustfmt PASS; default `cargo check --locked` PASS; opt-in `cargo check --locked --features native-vot` PASS; `cargo test --locked vot::` PASS (26/26); `git diff --check` PASS.
+- Tests use local mock transport only. No real Yandex session, video URL submission, audio upload or worker call. UI/consent, translated track playback, full repository test suite and live interoperability remain pending. No commit/push/PR.
+
+
+
+## Full repository test suite — 2026-11-26 follow-up
+
+After the provider/audio implementation, the full `cargo test --locked` suite completed with exit code 0: **104 passed, 0 failed, 24 ignored**. The ignored tests are the repository's network/live/long-running/browser-dependent cases. The focused VOT subset remains 26/26 passing. No external API or media transfer occurred during either test run.
+
+
+
+## 2026-11-26 — Final validation and local yt-dlp smoke test
+
+The full final verification command completed with exit code 0:
+- Targeted rustfmt check for changed Rust files: PASS.
+- Default `cargo check --locked`: PASS.
+- Opt-in `cargo check --locked --features native-vot`: PASS.
+- Full `cargo test --locked`: **105 passed, 0 failed, 25 ignored**.
+- `git diff --check`: PASS (only LF-to-CRLF normalization notices).
+
+Manual Windows smoke test (ignored by default in the suite): the test called `YtDlpAudioStream::spawn_from_app_settings()`, so it used the app-configured downloader path, proxy and IPv4 preference. A public video produced **1 final chunk / 112,596 bytes**. The stream was consumed only in memory; no file was created and no provider/API upload occurred. The first attempted public test ID was unavailable; a second public video worked.
+
+A safe stderr classifier now returns only a small category (bot-check, HTTP 403, format unavailable, private/unavailable, network/DNS/proxy, generic) and suppresses raw yt-dlp diagnostics, which could include a URL or proxy credentials. The classifier has a unit test asserting that credential-like values never escape.
+
+Current test counts: focused `cargo test --locked vot::` = 27 passed, 0 failed, 1 ignored by default (manual network smoke test); full repository suite = 105 passed, 0 failed, 25 ignored. No live Yandex session/request, video URL submission to Yandex, audio upload, or worker call was performed.
+
+## 2026-11-26 — libmpv track-list, async commands and translation mixing adapter
+
+- Added copied \`track-list\` Node parser / owned \`MpvTrack\` snapshots and readiness tracking.
+- Added unique high-bit \`reply_userdata\`, \`MPV_EVENT_COMMAND_REPLY\` dispatch, pending async waiter routing, overflow-safe ID allocation and shutdown failure propagation.
+- Added HTTPS validation, translated \`audio-add\` plus track-ID discovery, \`audio-remove\`, \`lavfi-complex\` mix graph builder (normal mix / optional sidechain ducking) and blocking graph-reset/track-cleanup helper.
+- Targeted mpv tests: 13 passed, 0 failed. Default + \`native-vot\` Cargo checks passed. Full suite: 116 passed, 0 failed, 25 ignored. \`git diff --check\` passed.
+- Runtime playback remains unverified because matching \`libmpv-2.dll\` is missing. No UI/consent integration and no live Yandex/network media upload. No commit/push/PR.
+
+
+## 2026-11-26 — Feature-gating and formatting validation correction
+
+The libmpv VOT adapter in src/player/mpv.rs is now guarded by cfg(any(test, feature = native-vot)). In an ordinary default build, the mpv wrapper does not observe track-list, allocate VOT-only track/command state, or expose external-audio/mix methods. Those parts exist only in unit tests or an explicit --features native-vot build. Default cargo check and opt-in cargo check both passed after this gating change.
+
+Formatting note: rustfmt --check on src/player/mpv.rs fails because the original baseline file at HEAD 60ba2443fa0afef9f5a33c4dae80f1ab97edf7e6 already has extensive formatting differences. This was verified by extracting that exact baseline file with git show HEAD:src/player/mpv.rs and running rustfmt --check on the temporary copy. No whole-file rustfmt was applied, to avoid reformatting unrelated pre-existing code. The VOT source files and src/api/http.rs pass targeted rustfmt checks.
+
+Final validation after feature-gating: default cargo check --locked PASS; cargo check --locked --features native-vot PASS; cargo test --locked player::mpv:: PASS (13 passed, 0 failed); full cargo test --locked PASS (116 passed, 0 failed, 25 ignored); git diff --check PASS. No live Yandex call or media upload. No commit, push, PR or upstream write.
+
+
+## 2026-11-26 — Pinned libmpv DLL and real engine lifecycle test
+
+The Windows dependency was obtained from the exact source pinned by this repository's .github/workflows/windows.yml:
+- Release: shinchiro/mpv-winbuild-cmake 20261111.
+- Archive URL: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
+- Archive SHA-256 verified before extraction: 273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452.
+- Extracted DLL product version: v0.42.0-38-gbcde6b93c; size 121,789,952 bytes; SHA-256 88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b.
+- Installed locally at D:\Develop\Stream-Tube-Desktop\third_party\mpv\libmpv-2.dll. Git confirms the directory is ignored by .gitignore; the binary is not tracked.
+- A previous libmpv bundled with IviTube was not reused; it had product version v0.41.0-1227-ge471496c5 and a different hash.
+- Windows System32 already contains vulkan-1.dll. Windows LoadLibraryW loaded the pinned DLL successfully.
+
+Manual ignored-by-default runtime test added in src/player/mpv.rs and separately executed:
+- Mpv::new initialized the actual pinned libmpv with the application's libmpv render path (vo=libmpv).
+- Test generated two local 20-second PCM WAV fixtures, loaded the original, observed its track-list ID, added the second local audio track, identified the new external track ID, activated the sidechain lavfi-complex graph, cleared the graph and removed only the translated track.
+- Result: 1 passed, 0 failed. The test uses ao=null, so it validates the real engine/command/property/filter lifecycle but does not validate audible output through a speaker or audio/video synchronization.
+- No remote URL, YouTube, Yandex endpoint, worker, or media upload was involved.
+
+Regression after adding the test: default cargo check --locked PASS; opt-in cargo check --locked --features native-vot PASS; cargo test --locked player::mpv:: PASS (13 passed, 1 ignored by default); full cargo test --locked PASS (116 passed, 0 failed, 26 ignored); git diff --check PASS.
+
+Next: test audible local playback through a real audio output device, then pause/seek/speed/buffering/reload/stop and audio/video drift. UI/consent, provider task ownership and live Yandex interoperability remain unimplemented. No commit, push, PR or upstream writes.
+
+## 2026-11-27 03:12 MSK — Forced WASAPI muted playback smoke test
+
+- Added ignored-by-default Windows manual test `pinned_libmpv_opens_wasapi_output_muted` in `src/player/mpv.rs`.
+- The test forces `ao=wasapi`, sets `mute=yes` and `volume=0` before loading/starting a generated local PCM WAV, and never sends an audible signal intentionally.
+- It waits for the actual libmpv `PlaybackRestart` event and a positive advancing `time-pos`; both conditions passed. Result: **1 passed, 0 failed, 0.35 s**.
+- The existing `ao=null` track/mix/cleanup runtime test was rerun unchanged and also passed: **1 passed, 0 failed, 0.17 s**.
+- Interpretation: the pinned libmpv runtime can start playback with the forced Windows WASAPI backend; this is stronger than the prior `ao=null` test. It does not prove audible output, endpoint volume/mixer routing, sound quality, long playback stability, or A/V synchronization.
+- Both manual tests use only generated local WAV fixtures. No YouTube, remote URL, Yandex API, worker, network media transfer or upload occurred.
+- Regression: default `cargo check --locked` PASS; `cargo check --locked --features native-vot` PASS; full `cargo test --locked` **116 passed, 0 failed, 27 ignored**; `git diff --check` PASS. The ignored count increased by one because the new manual WASAPI test is ignored by default.
+- No commit, push, PR, upstream write, UI integration or production configuration change.
+- Next: after explicit approval, test actual audible playback at a low controlled volume; then verify pause/seek/speed/reload/stop and A/V drift. Keep the existing muted WASAPI test as a safe regression test.
+
+
+## 2026-11-27 — Low-volume WASAPI playback and lifecycle
+
+- Added ignored-by-default manual Windows test `pinned_libmpv_wasapi_audible_playback_lifecycle` in `src/player/mpv.rs`.
+- Forces `ao=wasapi`, `mute=no`, and mpv software volume `5` (5%); generates a local 20-second 440 Hz PCM WAV fixture. It does not change Windows master volume or any device settings.
+- The real pinned libmpv test passed. It verified `PlaybackRestart`, advancing `time-pos`, pause command, exact seek to approximately 2.0 s, speed 1.25x, resume with advancing clock, stop, reload with `FileLoaded`, and a final stop.
+- Interpretation: the audio samples were sent through the active WASAPI playback path with mpv volume capped at 5%. Software test evidence does not independently measure speaker output, Windows endpoint/master volume, acoustic level at the listener, sound quality, or long-duration stability.
+- Re-ran the muted WASAPI test (mute=yes, volume=0) and the existing ao=null track/mix/cleanup test; both passed.
+- All three manual native libmpv runtime tests passed in this session. Full regression: default cargo check PASS; opt-in native-vot cargo check PASS; full cargo test **116 passed, 0 failed, 28 ignored**; git diff --check PASS.
+- No YouTube URL, remote media, Yandex API, worker, network upload, or user media was used. No commit, push, PR, upstream write, or production feature enablement.
+- Remaining playback validation: buffering behavior under network stalls, cancellation during active playback, long-duration stability, real video/audio drift and synchronization. The manual lifecycle test uses an audio-only WAV fixture, not a video stream.
+
+
+## 2026-11-27 — Synthetic A/V decode and synchronization telemetry
+
+- Added `avsync` property observation behind `cfg(any(test, feature = "native-vot"))`; the default application build does not subscribe to this additional VOT/test property.
+- Added ignored-by-default manual test `pinned_libmpv_decodes_av_and_reports_sync`. It creates a local 8-second synthetic MP4 using ffmpeg.exe (640x360, 30 fps test pattern + 48 kHz 440 Hz sine/AAC), loads it through the pinned libmpv `vo=libmpv` path and decodes both streams with `ao=null`.
+- Observed: playback clock reached 1.033 s; video dimensions 640x360; 30 finite `avsync` samples; maximum absolute reported A/V offset **0.0333 s (33.3 ms)**. Test passed with a 150 ms upper bound.
+- Scope: this validates synthetic-file demux/decode, video stream recognition and libmpv's A/V sync telemetry. It does not validate rendered frames on the actual desktop surface, WASAPI + video under load, real media variability, long-form drift, buffering stalls or subjective lip-sync.
+- Re-ran all four ignored manual native libmpv tests in this session: synthetic A/V/avsync; low-volume WASAPI lifecycle (5% mpv volume); muted WASAPI (0 volume); and ao=null track/mix/cleanup. All passed.
+- Full regression: `cargo check --locked` PASS; `cargo check --locked --features native-vot` PASS; `cargo test --locked` **116 passed, 0 failed, 29 ignored**; `git diff --check` PASS.
+- No external media, YouTube URL, Yandex API, worker, network upload, or user media was used. No commit, push, PR, upstream write, UI integration or production feature enablement.
+- Remaining: actual rendered video + WASAPI sync on the desktop path, buffering/network stalls, cancellation during active playback and long-duration stability.
+
+
+### Follow-up correction — synthetic A/V test now runs on muted WASAPI
+
+- The synthetic A/V test was upgraded from `ao=null` to forced `ao=wasapi` with `mute=yes` and `volume=0` before playback. No audible signal is intentionally emitted.
+- Re-run passed: playback clock 1.033 s, 640x360 video, 30 `avsync` samples, maximum absolute offset 33.3 ms.
+- This confirms the synthetic A/V demux/decode/sync telemetry while the Windows WASAPI backend is active and muted. Visual rendering to the desktop surface and audible A/V sync remain unverified.
+
+
+## 2026-11-27 — Native VOT player UI integration
+
+- Added a feature-gated player-menu entry for Yandex AI voice-over and a per-video confirmation with recipient and data-flow disclosure.
+- Bound confirmation to the exact video ID; changed-video confirmation is rejected before provider invocation.
+- Connected direct Yandex provider and libmpv external audio/mix adapter through GPUI's blocking executor.
+- Added cancellation on video change/stop, shared translated-track ownership and serialized VOT jobs to avoid stale cleanup clearing a newer mix graph.
+- Pinned the current public HMAC config from FOSWLY/vot.js 3.2.5; component version 26.11.1.1124 and User-Agent match upstream. Environment key is now an optional override, not a required secret.
+- Updated all 10 locale JSON files with the same 844 message keys.
+- Verification: feature cargo check PASS; feature test suite 116 passed, 0 failed, 29 ignored; feature build PASS; git diff --check PASS.
+- No live Yandex request or source-audio upload. No commit/push/PR.
+
+
+## 2026-11-27 — Native player UI, protocol pin and feature build
+
+- Completed the feature-gated player-menu action and per-video consent flow for direct Yandex voice-over; provider work runs on GPUI's blocking executor and mpv mix ownership is serialized across cancellation/restart.
+- Verified current `@vot.js/core` / `@vot.js/shared` 3.2.5 configuration from npm: the Rust adapter's component version, User-Agent and built-in public HMAC constant match; the environment variable remains an optional override.
+- Default checks and tests passed: `cargo check --locked`; `cargo test --locked` — 116 passed, 0 failed, 33 ignored.
+- Feature checks and tests passed: `cargo check --locked --features native-vot`; `cargo test --locked --features native-vot -- --quiet` — 116 passed, 0 failed, 33 ignored.
+- Feature-enabled build passed. `target\debug\streamtube.exe`: 46,206,464 bytes; SHA-256 `483A3DFB17136AF950D7A48B214DF422879E2A35272329889D9ADFC74EEBEA6B`.
+- New VOT modules and `src/api/http.rs` pass targeted rustfmt; `git diff --check` passes. Four manual pinned-libmpv runtime tests passed with generated local media fixtures.
+- No live Yandex session/request, video URL submission, audio upload, worker call or user-media transfer has been performed. Live interoperability remains unverified.
+- No commit, push, PR or upstream write.
+
+
+## 2026-11-27 — Yandex origin normalization and live session handshake
+
+- Fixed `YandexVotClient::new()` constructing a malformed origin (`https://https://host`) by using `Url::origin().ascii_serialization()`.
+- Added a regression test covering standard HTTPS origin, endpoint URL construction and a non-default port.
+- Verified the real signed `POST /session/create` through the application's `AppHttpTransport`/`ureq` path: PASS. The request contained only a random UUID and the `video-translation` module identifier; no video URL or audio was sent. The session response was consumed without logging or persisting its secret.
+- Full default and feature suites: 117 passed, 0 failed, 33 ignored. Default and feature `cargo check --locked` PASS; feature build PASS; `git diff --check` PASS.
+- Rebuilt feature EXE: `target\debug\streamtube.exe`, 46,207,488 bytes; SHA-256 `4309B3E910AD79EB4AB69329C0A30502E5417FD5F5EB381E37E7B4E3D233F9B3`.
+- Translation creation, audio upload, polling and final audio retrieval remain untested against live Yandex. No video URL submission, source-audio upload, worker call, user-media transfer, commit, push or PR.
+
+
+## 2026-11-27 — Native VOT safe regression checkpoint
+
+- Re-ran the live signed Yandex session-create smoke test through `AppHttpTransport`: **1 passed**. It sends only a random UUID and `video-translation` module identifier; no YouTube URL or media.
+- Re-ran the offline mock `AUDIO_REQUESTED → audio PUT → poll → FINISHED` test: **1 passed**. No external request or source audio transfer.
+- Default and opt-in `native-vot` `cargo check --locked` both passed; `git diff --check` passed.
+- Verified UI invocation remains behind the per-video confirmation callback and expected-video-ID check; cancellation/serialized mpv graph ownership remain in place.
+- No source-code changes, real translation request, audio upload, commit, push or PR in this checkpoint. Live pipeline remains gated on explicit approval for one exact test video and possible source-audio upload.
+
+
+## 2026-11-27 — Full local regression revalidated
+
+- Default and `native-vot` full suites both passed: **117 passed, 0 failed, 33 ignored** each.
+- `cargo build --locked --features native-vot` exited 0; Cargo found the feature EXE up to date (46,207,488 bytes; SHA-256 `4309B3E910AD79EB4AB69329C0A30502E5417FD5F5EB381E37E7B4E3D233F9B3`).
+- `git diff --check` PASS. Ignored live/manual tests were not run; no video URL or media was sent.
+
+
+## 2026-11-27 — Automatic Russian voice-over
+
+- Per user request, changed Native VOT from per-video manual confirmation to automatic processing on playback-ready for every video whose detected original audio language is not Russian. Russian videos are skipped; target language is always `ru`.
+- Removed per-video confirmation prompt. User explicitly authorized automatic YouTube URL submission to Yandex and conditional original-audio chunk upload on `AUDIO_REQUESTED`.
+- Added conservative language gate and yt-dlp metadata fallback when StreamInfo does not expose original language; unknown language is not guessed.
+- Added per-video deduplication, original audio-track language matching and wait for mpv track-list readiness. Existing stop/video-change cancellation and stale-job ownership remain.
+- Made `native-vot` part of Cargo default features; `--no-default-features` remains available.
+- Live Yandex translation for approved video `L3YkPyaQCKc` passed (translation ID `500722718`, audio host `vtrans.s3-private.mds.yandex.net`, 30.23 s). Follow-up live test loaded that URL in pinned libmpv, activated the mix graph, then removed the translated track and graph: PASS.
+- Local validation: language gate PASS; default tests 118 passed / 0 failed / 33 ignored; default check and no-default-features check PASS; `git diff --check` PASS.
+- Rebuilt default EXE after cancellation-race hardening (Native VOT included by default): `target\\debug\\streamtube.exe`, 46,243,328 bytes, SHA-256 `A7E4CCB5306369A82F0F45F70DA2D8123036956EA0AE59E86405B6F647447830` (14:31:40 local).
+
+
+## 2026-11-27 — Restore original audio when disabling automatic VOT
+
+- Fixed mpv audio selection lifecycle: translated external audio is added with `audio-add auto`; the controller retains the original audio track ID and explicitly restores it after clearing the mix/removing the translation on cancellation or disable. Failed mix setup also restores the original selection. Worker-side cancellation cleanup now respects shared track ownership to avoid a late duplicate cleanup after UI restoration.
+- Extended the real pinned-libmpv runtime test to inspect the selected track before/after mix cleanup and explicit restoration. PASS.
+- `cargo check --locked`, full tests (118 passed / 0 failed / 33 ignored), `cargo build --locked`, and `git diff --check` PASS.
+- Rebuilt default EXE: 46,243,840 bytes; SHA-256 `6CCC8B6BF8491FB8BE434EDDEC6C4111BCF55C2D3A9FDDD5C6B9EAA639E3488A`.

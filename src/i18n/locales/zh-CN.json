@@ -838,5 +838,13 @@
   "{0} hours": "{0} 小时",
   "{0} minute": "{0} 分钟",
   "{0} minutes": "{0} 分钟",
-  "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "导入的 {0}订阅, {1}历史条目, {2}播放列表 ({3}视频)"
+  "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "导入的 {0}订阅, {1}历史条目, {2}播放列表 ({3}视频)",
+  "AI voice-over (Yandex)": "AI voice-over (Yandex)",
+  "Restart voice-over": "重新开始配音",
+  "Cancel voice-over": "Cancel voice-over",
+  "Sending translation request…": "Sending translation request…",
+  "Voice-over active": "Voice-over active",
+  "Send video and audio to Yandex?": "Send video and audio to Yandex?",
+  "Send to Yandex": "Send to Yandex",
+  "To create a voice-over, Stream Tube will send the video URL to Yandex (api.browser.yandex.ru). If the service requests it, yt-dlp will extract the original audio and Stream Tube will upload that audio to Yandex. Yandex will return a translated audio stream URL, which mpv will load.\n\nVideo: {0}\nURL: {1}\n\nNo video URL or audio is sent before you confirm.": "To create a voice-over, Stream Tube will send the video URL to Yandex (api.browser.yandex.ru). If the service requests it, yt-dlp will extract the original audio and Stream Tube will upload that audio to Yandex. Yandex will return a translated audio stream URL, which mpv will load.\n\nVideo: {0}\nURL: {1}\n\nNo video URL or audio is sent before you confirm."
 }

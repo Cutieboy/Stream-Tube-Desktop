@@ -1633,6 +1633,34 @@ impl PlayerView {
                 let looping = pl.loop_video;
                 let speed = pl.speed;
                 let source = pl.streams.as_ref().map(|s| s.source).unwrap_or("");
+                #[cfg(feature = "native-vot")]
+                {
+                    let status = pl.vot_status().map(str::to_owned);
+                    let can_restart = status.is_none() && pl.can_restart_vot_translation();
+                    let label = if status.is_some() {
+                        translate("Cancel voice-over")
+                    } else if can_restart {
+                        translate("Restart voice-over")
+                    } else {
+                        translate("AI voice-over (Yandex)")
+                    };
+                    let detail = status.clone().unwrap_or_else(|| translate("Automatic → Russian").into());
+                    if status.is_some() {
+                        panel = panel.child(row("m-vot".into(), Some("languages"), label.into(), Some(detail), false).on_click(cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.player.update(cx, |player, cx| player.cancel_vot_translation(cx));
+                            cx.notify();
+                        })));
+                    } else if can_restart {
+                        panel = panel.child(row("m-vot".into(), Some("languages"), label.into(), Some(detail), false).on_click(cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.player.update(cx, |player, cx| player.restart_vot_translation(cx));
+                            cx.notify();
+                        })));
+                    } else {
+                        panel = panel.child(row("m-vot".into(), Some("languages"), label.into(), Some(detail), false));
+                    }
+                }
                 panel = panel
                     .child(row("m-q".into(), Some("sliders-horizontal"), translate("Quality").into(), Some(q), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Quality); cx.notify() })))
                     .child(row("m-s".into(), Some("gauge"), translate("Playback speed").into(), Some(speed_label(speed)), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Speed); cx.notify() })))

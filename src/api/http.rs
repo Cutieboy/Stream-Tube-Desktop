@@ -6,8 +6,7 @@ use std::time::Duration;
 use ureq::config::{ConfigBuilder, IpFamily};
 use ureq::typestate::AgentScope;
 
-pub const BROWSER_UA: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -103,7 +102,9 @@ mod tests {
         let url = format!("http://{}/download", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             let mut request = BufReader::new(&mut stream);
             let mut line = String::new();
             loop {
@@ -113,7 +114,9 @@ mod tests {
                     break;
                 }
             }
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\ns").unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\ns")
+                .unwrap();
             for byte in b"low!" {
                 std::thread::sleep(Duration::from_secs(8));
                 stream.write_all(&[*byte]).unwrap();
@@ -126,7 +129,8 @@ mod tests {
             assert!(done > progress);
             progress = done;
             true
-        }).unwrap();
+        })
+        .unwrap();
         server.join().unwrap();
         assert_eq!(bytes, b"slow!");
         assert_eq!(progress, 5);
@@ -163,7 +167,10 @@ pub fn get_json(url: &str) -> Result<Value> {
 
 /// Returns (status, json)
 pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
-    let mut resp = agent().get(url).header("Accept", "application/json").call()?;
+    let mut resp = agent()
+        .get(url)
+        .header("Accept", "application/json")
+        .call()?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
@@ -184,7 +191,10 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
         .limit(64 * 1024 * 1024)
         .read_to_string()?;
     if status >= 400 {
-        return Err(anyhow!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
+        return Err(anyhow!(
+            "HTTP {status}: {}",
+            text.chars().take(300).collect::<String>()
+        ));
     }
     serde_json::from_str(&text).context("invalid json")
 }
@@ -195,10 +205,51 @@ pub fn post_json_status(url: &str, body: &Value, headers: &[(&str, &str)]) -> Re
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let mut resp = req.send(serde_json::to_vec(body)?).with_context(|| format!("POST {url}"))?;
+    let mut resp = req
+        .send(serde_json::to_vec(body)?)
+        .with_context(|| format!("POST {url}"))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// Sends a binary request using the application's shared proxy and IP-family settings.
+/// Non-200 responses are returned to the caller for protocol-specific handling.
+#[cfg(any(test, feature = "native-vot"))]
+pub fn request_bytes(
+    method: &str,
+    url: &str,
+    body: &[u8],
+    headers: &[(String, String)],
+) -> Result<(u16, Vec<u8>)> {
+    let mut request = match method {
+        "POST" => agent().post(url),
+        "PUT" => agent().put(url),
+        _ => return Err(anyhow!("unsupported binary HTTP method")),
+    };
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let mut response = request
+        .config()
+        .timeout_global(None)
+        .timeout_resolve(Some(REQUEST_TIMEOUT))
+        .timeout_connect(Some(REQUEST_TIMEOUT))
+        .timeout_send_request(Some(Duration::from_secs(180)))
+        .timeout_recv_response(Some(REQUEST_TIMEOUT))
+        .timeout_per_read(Some(REQUEST_TIMEOUT))
+        .build()
+        .send(body.to_vec())
+        .with_context(|| format!("{method} binary request failed"))?;
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .with_config()
+        .limit(4 * 1024 * 1024)
+        .reader()
+        .read_to_end(&mut bytes)?;
+    Ok((status, bytes))
 }
 
 /// Streaming download to a writer with progress callback (downloaded, total).
@@ -248,7 +299,9 @@ pub fn urlencode(s: &str) -> String {
     let mut o = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                o.push(b as char)
+            }
             _ => o.push_str(&format!("%{b:02X}")),
         }
     }
@@ -263,7 +316,8 @@ pub fn urldecode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+                {
                     Ok(v) => {
                         out.push(v);
                         i += 3;
