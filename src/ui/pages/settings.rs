@@ -70,6 +70,7 @@ impl SettingsPage {
             ("proxy", s.proxy.clone(), "e.g. socks5://127.0.0.1:9050 or http://host:port", |s, v| s.proxy = v),
             ("external", s.external_player.clone(), "Automatic", |s, v| s.external_player = v),
             ("download_dir", s.download_dir.clone(), "Download folder", |s, v| s.download_dir = v),
+            ("download_name", s.download_name.clone(), "{title} [{id}]", |s, v| s.download_name = v),
             ("captions_lang", s.captions_lang.clone(), "en", |s, v| s.captions_lang = v),
             ("sb_min", format!("{}", s.sb_min_duration), "0", |s, v| s.sb_min_duration = v.parse().unwrap_or(0.0)),
             ("sb_user_id", s.sb_user_id.clone(), "Paste your private user ID", |s, v| s.sb_user_id = v),
@@ -563,6 +564,12 @@ impl SettingsPage {
         card(cx)
             .children(note)
             .child(row("Background play", "Keep playing when the window is minimized (off: pause, resume on restore)", switch("bgp", s.background_play, |s, v| s.background_play = v, cx), cx))
+            .child(row(
+                "Independent tab playback",
+                "Play up to three tabs at once. Restart Stream Tube to apply.",
+                switch("independent-tab-playback", s.independent_tab_playback, |s, v| s.independent_tab_playback = v, cx),
+                cx,
+            ))
             .child(row("Most replayed graph", "Heat line above the seek bar", switch("heat", s.show_heatmap, |s, v| s.show_heatmap = v, cx), cx))
             .child(row("Jump ahead", "Button to skip to the most replayed part", switch("jump", s.jump_ahead, |s, v| s.jump_ahead = v, cx), cx))
             .child(row("Enhanced bitrate", "Picks the highest-bitrate stream YouTube offers for the chosen quality", switch("ebr", s.enhanced_bitrate, |s, v| s.enhanced_bitrate = v, cx), cx))
@@ -637,6 +644,10 @@ impl SettingsPage {
                         tf!("Connected as {0}. Videos you watch here show in your YouTube history and resume where you stopped on your other devices", name),
                         pill("web-out", Some("unlink"), "Disconnect", cx).on_click(|_, _, cx| crate::ui::app::disconnect_web(cx)),
                     ),
+                    None if crate::api::auth::signed_in() => (
+                        "Your YouTube sign-in already does this: videos you watch here show in your YouTube history and resume on your phone. A browser session is a fallback for when that stops working".to_string(),
+                        pill("web-in", Some("history"), "Connect", cx).on_click(|_, _, cx| crate::ui::app::open_web_sign_in(cx)),
+                    ),
                     None => (
                         "Sign in through your browser so videos you watch here show in your YouTube history and resume on your phone. It also plays age-restricted videos and ones YouTube shows a bot check for".to_string(),
                         pill("web-in", Some("history"), "Connect", cx).on_click(|_, _, cx| crate::ui::app::open_web_sign_in(cx)),
@@ -653,6 +664,35 @@ impl SettingsPage {
             .child(row("Theme", "", self.choice("theme", &[("dark".to_string(), "Dark"), ("light".to_string(), "Light"), ("system".to_string(), "System")], s.theme.clone(), |s, v| s.theme = v, cx), cx))
             .child(row("Accent color", "Switches, highlights, progress and the seek bar", accent_swatches(s.accent, cx), cx))
             .child(row("Start page", "", self.choice("start", &[("home".to_string(), "Home"), ("subscriptions".to_string(), "Subscriptions"), ("history".to_string(), "History")], s.start_page.clone(), |s, v| s.start_page = v, cx), cx))
+            .child(row(
+                "Cast over LAN",
+                crate::lan_cast::url(cx).unwrap_or("Send a YouTube link from your phone"),
+                if let Some(url) = crate::lan_cast::url(cx).map(str::to_owned) {
+                    div().flex().gap_2()
+                        .child(pill("cast-copy", Some("copy"), "Copy link", cx).on_click(move |_, _, cx| copy_to_clipboard(url.clone(), cx)))
+                        .child(pill("cast-stop", None, "Stop", cx).on_click(|_, _, cx| crate::lan_cast::stop(cx)))
+                } else {
+                    div().child(pill("cast-start", Some("play"), "Start", cx).on_click(|event, window, cx| {
+                        let launch = |address, window: &mut Window, cx: &mut App| {
+                            if crate::lan_cast::start(address, window.window_handle(), cx).is_err() {
+                                toast(cx, t("Couldn't connect to the local network"));
+                            }
+                        };
+                        let addresses = crate::lan_cast::addresses().unwrap_or_default();
+                        match addresses.as_slice() {
+                            [] => toast(cx, t("Couldn't connect to the local network")),
+                            [address] => launch(*address, window, cx),
+                            _ => {
+                                let choices = addresses.into_iter().map(|address| {
+                                    crate::ui::app::MenuItem::new("network", address.to_string(), move |window, cx| launch(address, window, cx))
+                                }).collect();
+                                crate::ui::app::open_menu(event.position(), choices, window, cx);
+                            }
+                        }
+                    }))
+                },
+                cx,
+            ))
             .child(row("Interface size", "", self.choice("scale", &[(0.9f32, "90%"), (1.0, "100%"), (1.1, "110%"), (1.25, "125%")], s.ui_scale, |s, v| s.ui_scale = v, cx), cx))
             .child(row(
                 "Always show scrollbars",
@@ -666,18 +706,43 @@ impl SettingsPage {
                 switch("tbar", s.always_show_tab_bar, |s, v| s.always_show_tab_bar = v, cx),
                 cx,
             ))
+            .when(cfg!(windows), |card| card.child(row(
+                "Minimize to tray",
+                "Keep Stream Tube open in the Windows notification area when you minimize or close it",
+                switch("minimize-to-tray", s.minimize_to_tray, |s, v| s.minimize_to_tray = v, cx),
+                cx,
+            )))
             .child(row("Density", "", self.choice("density", &[("compact".to_string(), "Compact"), ("default".to_string(), "Default"), ("comfortable".to_string(), "Comfortable")], s.density.clone(), |s, v| s.density = v, cx), cx))
             .child(row("Thumbnail corners", "", self.choice("radius", &[(0.0f32, "Square"), (6.0, "Small"), (12.0, "Rounded"), (18.0, "Large")], s.thumb_radius, |s, v| s.thumb_radius = v, cx), cx))
+            .child(row("Up next thumbnail size", "", self.choice("up-next-thumbnail-size", store::UP_NEXT_THUMBNAIL_SIZES, s.up_next_thumbnail_width, |s, v| s.up_next_thumbnail_width = v, cx), cx))
             .child(row("Grid columns", "", self.choice("cols", &[(0u32, "Auto"), (3, "3"), (4, "4"), (5, "5"), (6, "6")], s.grid_columns, |s, v| s.grid_columns = v, cx), cx))
             .child(row("Play videos on hover", "Muted preview when the pointer rests on a thumbnail", switch("hovp", s.hover_preview, |s, v| s.hover_preview = v, cx), cx))
             .child(row("Region", "Trending, Explore and search results", self.dropdown("dd-region", crate::locale::REGIONS, s.region.clone(), |s, v| s.region = v, cx), cx))
             .child(row("YouTube language", "Titles, dates and YouTube's text", self.dropdown("dd-lang", crate::locale::LANGUAGES, s.language.clone(), |s, v| s.language = v, cx), cx))
+            .child(row(
+                "Original video titles",
+                "Use the creator's title when you open a video",
+                switch("original-video-titles", s.original_video_titles, |s, v| s.original_video_titles = v, cx),
+                cx,
+            ))
     }
 
     fn player(&self, cx: &mut Context<Self>) -> Div {
         let s = store::settings_snapshot();
         card(cx)
             .child(row("Theater mode", "Use the wider player layout when opening a video", switch("theater-mode", s.theater_mode, |s, v| s.theater_mode = v, cx), cx))
+            .child(row(
+                "Full-height theater mode",
+                "Fit the video in the space below the top bar and tabs.",
+                switch("theater-full-height", s.theater_full_height, |s, v| s.theater_full_height = v, cx),
+                cx,
+            ))
+            .child(row(
+                "Picture-in-picture above other apps",
+                "",
+                switch("pip-always-on-top", s.pip_always_on_top, |s, v| s.pip_always_on_top = v, cx),
+                cx,
+            ))
             .child(row("Show video title in player", "Display the title in the upper-left corner of the player", switch("spt", s.show_player_title, |s, v| s.show_player_title = v, cx), cx))
             .child(row(
                 "Default quality",
@@ -1036,6 +1101,7 @@ impl SettingsPage {
                     "sb2",
                     &[
                         ("auto".to_string(), "Auto (recommended)"),
+                        ("tv".to_string(), "TV (plays with your sign-in)"),
                         ("visionos".to_string(), "visionOS"),
                         ("android_vr".to_string(), "Android VR"),
                         ("ytdlp".to_string(), "yt-dlp"),
@@ -1095,6 +1161,7 @@ impl SettingsPage {
         let s = store::settings_snapshot();
         card(cx)
             .child(row("Download folder", "", text_field(&self.input("download_dir"), 360., cx), cx))
+            .child(row("File name", "Use {title}, {channel} and {id}. Leave empty for the default", text_field(&self.input("download_name"), 360., cx), cx))
             .child(row(
                 "Default format",
                 "",

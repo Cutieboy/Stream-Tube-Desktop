@@ -32,6 +32,7 @@ pub enum PlayerEvent {
     PlaybackReadyChanged,
     /// average colour of the picture changed (ambient mode)
     Ambient,
+    QueueChanged,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +48,9 @@ pub struct Player {
     /// speed to go back to while a press-and-hold plays at 2x
     pub boost: Option<f64>,
     mpv: Option<Arc<Mpv>>,
+    engine_generation: u64,
+    foreground: bool,
+    in_pip: bool,
     pub init_error: Option<String>,
     pub video: Option<VideoItem>,
     pub streams: Option<Arc<StreamInfo>>,
@@ -81,6 +85,15 @@ pub struct Player {
     pub caption: Option<usize>,
     pub queue: Vec<VideoItem>,
     pub queue_pos: Option<usize>,
+    pub(crate) autoplay_next: Option<VideoItem>,
+    /// Videos played before the current one in this session, newest last,
+    /// for "previous" when there is no queue to step back through.
+    played_before: Vec<VideoItem>,
+    /// The video "previous" is going back to, whose `play` isn't remembered.
+    going_back: Option<String>,
+    queue_serial: u64,
+    queue_shuffle: bool,
+    queue_scroll_y: Option<(u64, Pixels)>,
     pub chapters: Vec<Chapter>,
     pub heatmap: Vec<(f64, f64, f32)>,
     /// archived annotations of the current video
@@ -93,6 +106,7 @@ pub struct Player {
     pub loop_video: bool,
     load_serial: u64,
     last_progress_save: f64,
+    history_report: Option<crate::api::web::PlaybackReport>,
     pub storyboard: Option<Storyboard>,
     last_prop_notify: std::time::Instant,
     fallback_tried: bool,
@@ -121,17 +135,39 @@ pub struct Player {
 
 impl EventEmitter<PlayerEvent> for Player {}
 
-pub struct PlayerHandle(pub Entity<Player>);
+pub struct PlayerHandle {
+    active: Entity<Player>,
+    tabs: Vec<WeakEntity<Player>>,
+}
 impl Global for PlayerHandle {}
 
 pub fn player(cx: &App) -> Entity<Player> {
-    cx.global::<PlayerHandle>().0.clone()
+    cx.global::<PlayerHandle>().active.clone()
 }
 
 pub fn init(cx: &mut App) {
-    let p = cx.new(Player::new);
-    cx.set_global(PlayerHandle(p));
+    let active = cx.new(Player::new);
+    cx.set_global(PlayerHandle { tabs: vec![active.downgrade()], active });
 }
+
+pub(crate) fn new_tab_player(cx: &mut App) -> Entity<Player> {
+    let player = cx.new(Player::new);
+    let registry = cx.global_mut::<PlayerHandle>();
+    registry.tabs.retain(|tab| tab.upgrade().is_some());
+    registry.tabs.push(player.downgrade());
+    player
+}
+
+pub(crate) fn set_active_player(player: Entity<Player>, cx: &mut App) {
+    cx.global_mut::<PlayerHandle>().active = player;
+}
+
+pub(crate) fn tab_players(cx: &App) -> Vec<Entity<Player>> {
+    cx.global::<PlayerHandle>().tabs.iter().filter_map(WeakEntity::upgrade).collect()
+}
+
+/// How many videos back "previous" can go.
+const PLAYED_BEFORE_LIMIT: usize = 50;
 
 pub fn enqueue(v: VideoItem, cx: &mut App) {
     player(cx).update(cx, |p, cx| {
@@ -173,6 +209,9 @@ impl Player {
         let s = store::settings_snapshot();
         Self {
             mpv: None,
+            engine_generation: 0,
+            foreground: true,
+            in_pip: false,
             init_error: None,
             video: None,
             streams: None,
@@ -207,6 +246,12 @@ impl Player {
             caption: None,
             queue: Vec::new(),
             queue_pos: None,
+            autoplay_next: None,
+            played_before: Vec::new(),
+            going_back: None,
+            queue_serial: 0,
+            queue_shuffle: false,
+            queue_scroll_y: None,
             chapters: Vec::new(),
             heatmap: Vec::new(),
             annotations: Arc::new(Vec::new()),
@@ -215,6 +260,7 @@ impl Player {
             auto_crop: Default::default(),
             loop_video: s.loop_video,
             load_serial: 0,
+            history_report: None,
             last_progress_save: 0.0,
             storyboard: None,
             last_prop_notify: std::time::Instant::now(),
@@ -258,7 +304,51 @@ impl Player {
     }
 
     fn sync_idle(&self, cx: &mut App) {
-        crate::idle_inhibit::set_playing(cx, self.should_inhibit_idle());
+        if self.in_pip || self.foreground && crate::ui::pip::handle(cx).is_none() {
+            crate::idle_inhibit::set_playing(cx, self.should_inhibit_idle());
+        }
+    }
+
+    pub(crate) fn set_foreground(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.foreground = active;
+        self.update_video_output(cx);
+    }
+
+    pub(crate) fn set_in_pip(&mut self, in_pip: bool, cx: &mut Context<Self>) {
+        self.in_pip = in_pip;
+        self.update_video_output(cx);
+    }
+
+    pub(crate) fn refresh_idle_guard(&self, cx: &mut App) {
+        self.sync_idle(cx);
+    }
+
+    pub(crate) fn has_engine(&self) -> bool {
+        self.mpv.is_some()
+    }
+
+    fn update_video_output(&mut self, cx: &mut Context<Self>) {
+        let visible = self.foreground || self.in_pip;
+        if let Some(mpv) = &self.mpv {
+            mpv.set("vid", if visible { "auto" } else { "no" });
+        }
+        if !visible {
+            if let Some(frame) = self.frame.take() {
+                cx.drop_image(frame, None);
+            }
+            for frame in self.old_frames.drain(..) {
+                cx.drop_image(frame, None);
+            }
+            self.frame_progress = None;
+        }
+        self.sync_idle(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn release_tab_engine(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.engine_generation += 1;
+        self.mpv = None;
     }
 
     fn ensure_mpv(&mut self, cx: &mut Context<Self>) -> Option<Arc<Mpv>> {
@@ -272,6 +362,7 @@ impl Player {
         let hw = if s.hwdec { "auto-copy" } else { "no" };
         let opts: Vec<(&str, &str)> = vec![
             ("vo", "libmpv"),
+            ("vid", if self.foreground || self.in_pip { "auto" } else { "no" }),
             ("hwdec", hw),
             ("keep-open", "yes"),
             ("idle", "yes"),
@@ -338,6 +429,8 @@ impl Player {
         }) {
             Ok(m) => {
                 self.mpv = Some(m.clone());
+                self.engine_generation += 1;
+                let generation = self.engine_generation;
                 cx.spawn(async move |this, cx| {
                     use futures::StreamExt;
                     let mut rx = rx;
@@ -349,11 +442,13 @@ impl Player {
                         }
                         let ok = this
                             .update(cx, |p, cx| {
+                                if p.engine_generation != generation { return false; }
                                 for e in batch {
                                     p.handle_event(e, cx);
                                 }
+                                true
                             })
-                            .is_ok();
+                            .unwrap_or(false);
                         if !ok {
                             break;
                         }
@@ -389,6 +484,10 @@ impl Player {
         );
         match ev {
             MpvEvent::Frame => {
+                if !self.foreground && !self.in_pip {
+                    if let Some(mpv) = &self.mpv { let _ = mpv.take_frame(); }
+                    return;
+                }
                 let t0 = std::time::Instant::now();
                 crate::perf::add(&crate::perf::UI_FRAMES, 1);
                 let _g = scopeguard(move || crate::perf::add(&crate::perf::UI_HANDLE_US, t0.elapsed().as_micros() as u64));
@@ -486,7 +585,7 @@ impl Player {
                     }
                     ("duration", PropValue::Double(d)) => self.duration = d,
                     ("pause", PropValue::Flag(b)) => {
-                        self.paused = b;
+                        self.update_paused(b);
                         self.frame_progress = None;
                     }
                     ("eof-reached", PropValue::Flag(b)) => {
@@ -554,13 +653,18 @@ impl Player {
             return;
         }
         self.eof = true;
-        self.save_progress(true);
+        self.time = position;
         if self.loop_video {
             self.eof = false;
+            self.save_progress(true);
+            if let Some(report) = &self.history_report {
+                report.progress(self.time, true, true);
+            }
             self.seek_to(0.0);
             self.set_paused(false, cx);
             return;
         }
+        self.finish_playback_history();
         if let Some(pos) = self.queue_pos {
             if pos + 1 < self.queue.len() {
                 self.play_queue_index(pos + 1, cx);
@@ -576,15 +680,134 @@ impl Player {
             self.queue_pos = Some(idx);
             let id = v.id.clone();
             self.play(v, None, cx);
-            crate::ui::app::sync_watch_route(id, cx);
+            if self.foreground {
+                let source = cx.entity_id();
+                cx.defer(move |cx| {
+                    if player(cx).entity_id() == source {
+                        crate::ui::app::sync_watch_route(id, cx);
+                    }
+                });
+            }
         }
+    }
+
+    /// Replaces the queue with playlist items and keeps draining any remaining
+    /// continuation pages in the background so playback starts immediately.
+    pub fn set_playlist_queue(
+        &mut self,
+        videos: Vec<VideoItem>,
+        start_idx: usize,
+        continuation: Option<String>,
+        authed: bool,
+        shuffle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_serial += 1;
+        let serial = self.queue_serial;
+        self.queue = videos;
+        self.queue_pos = Some(start_idx);
+        self.queue_shuffle = shuffle;
+        self.queue_scroll_y = None;
+        cx.emit(PlayerEvent::QueueChanged);
+        cx.notify();
+        let Some(first) = continuation.filter(|t| !t.is_empty()) else { return };
+        cx.spawn(async move |this, cx| {
+            let mut pager = crate::api::innertube::PlaylistPager::new(Some(first), crate::api::innertube::MAX_PLAYLIST_PAGES);
+            while let Some(tok) = pager.take_next() {
+                let Ok((vids, next)) = blocking(move || crate::api::innertube::playlist_continue(&tok, authed)).await else { break };
+                pager.advance(next);
+                let keep_going = this
+                    .update(cx, |p, cx| {
+                        if p.queue_serial != serial {
+                            return false;
+                        }
+                        if extend_queue(&mut p.queue, p.queue_pos, vids, p.queue_shuffle, &mut rand::rng()) > 0 {
+                            cx.emit(PlayerEvent::QueueChanged);
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Remembers the video being left for `next`, unless "previous" is going back.
+    fn remember_played(&mut self, next: &VideoItem) {
+        let going_back = self.going_back.take().is_some_and(|id| id == next.id);
+        let Some(current) = self.video.clone() else { return };
+        // Shorts are swiped through, not watched one after another
+        if going_back || current.id == next.id || current.is_short || next.is_short {
+            return;
+        }
+        self.played_before.retain(|v| v.id != current.id);
+        self.played_before.push(current);
+        let excess = self.played_before.len().saturating_sub(PLAYED_BEFORE_LIMIT);
+        self.played_before.drain(..excess);
+    }
+
+    /// The video "previous" goes back to; the `play` that follows isn't remembered.
+    pub(crate) fn take_played_before(&mut self) -> Option<VideoItem> {
+        let v = self.played_before.pop()?;
+        self.going_back = Some(v.id.clone());
+        Some(v)
+    }
+
+    pub fn replace_queue(&mut self, queue: Vec<VideoItem>, pos: Option<usize>) {
+        self.queue_serial += 1;
+        self.queue = queue;
+        self.queue_pos = pos;
+        self.queue_shuffle = false;
+        self.queue_scroll_y = None;
+    }
+
+    pub fn reset_queue(&mut self) {
+        self.replace_queue(Vec::new(), None);
+    }
+
+    pub fn on_queue_replaced(&mut self) {
+        self.queue_serial += 1;
+        self.queue_shuffle = false;
+        self.queue_scroll_y = None;
+    }
+
+    pub fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        self.reset_queue();
+        cx.emit(PlayerEvent::QueueChanged);
+        cx.notify();
+    }
+
+    pub fn shuffle_queue(&mut self, cx: &mut Context<Self>) {
+        use rand::seq::SliceRandom;
+        let cur = self.queue_pos.and_then(|i| self.queue.get(i).cloned());
+        self.queue.shuffle(&mut rand::rng());
+        if let Some(c) = cur {
+            self.queue_pos = self.queue.iter().position(|v| v.id == c.id);
+        }
+        self.queue_shuffle = true;
+        self.queue_scroll_y = None;
+        cx.emit(PlayerEvent::QueueChanged);
+        cx.notify();
+    }
+
+    pub fn save_queue_scroll(&mut self, y: Pixels) {
+        self.queue_scroll_y = Some((self.queue_serial, y));
+    }
+
+    pub fn take_queue_scroll(&mut self) -> Option<Pixels> {
+        let (serial, y) = self.queue_scroll_y.take()?;
+        (serial == self.queue_serial).then_some(y)
     }
 
     /// A failed video decoder can leave mpv playing the audio indefinitely
     /// without an EndFile event. Compare rendered pictures with the media clock.
     fn recover_stalled_picture(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(mpv), Some(info)) = (&self.mpv, &self.streams) else { return false };
-        if self.audio_only || self.loading || self.paused || self.buffering || self.seeking || self.eof || self.error.is_some()
+        if !(self.foreground || self.in_pip) || self.audio_only || self.loading || self.paused || self.buffering || self.seeking || self.eof || self.error.is_some()
             || info.is_live || (!info.hls_only && info.video.is_empty() && info.muxed.is_empty())
             || (self.duration > 0.0 && self.duration - self.time < 2.0)
         {
@@ -627,9 +850,17 @@ impl Player {
 
     fn on_time(&mut self, cx: &mut Context<Self>) {
         let t = self.time;
+        if !self.loading && !self.paused && !self.buffering && !self.eof {
+            if let Some(report) = &mut self.history_report {
+                report.start(t, self.duration);
+            }
+        }
         // progress save
-        if (t - self.last_progress_save).abs() >= 5.0 {
+        if !self.loading && !self.eof && (t - self.last_progress_save).abs() >= 5.0 {
             self.save_progress(false);
+            if let Some(report) = &self.history_report {
+                report.progress(t, !self.paused, false);
+            }
             let id = self.video.as_ref().map(|v| v.id.clone());
             if let Some(id) = id {
                 cx.default_global::<crate::ui::cards::Watched>().0.insert(id, (t, self.duration));
@@ -711,15 +942,31 @@ impl Player {
         self.sb_prompt = prompt;
     }
 
-    pub fn save_progress(&mut self, force: bool) {
+    pub(crate) fn save_progress(&mut self, force: bool) {
         if let Some(v) = &self.video {
-            if force || self.time > 0.0 {
+            if self.time > 0.0 || (force && (self.playback_ready || self.last_progress_save > 0.0 || self.eof)) {
                 // the periodic save goes to a background thread; a forced one (switching
                 // videos, the end, quitting) is written before going on
                 store::history_progress_queued(&v.id, self.time, self.duration, force);
                 self.last_progress_save = self.time;
-                crate::api::web::report_progress(&v.id, self.time, !self.paused);
             }
+        }
+    }
+
+    pub fn finish_playback_history(&mut self) {
+        let report = self.history_report.take();
+        if self.updated_position_while_paused().is_some() {
+            // another device moved on while this one was paused: keep its position
+            if let Some(report) = report {
+                report.abandon();
+            }
+            return;
+        }
+        if !self.loading {
+            self.save_progress(true);
+        }
+        if let Some(report) = report {
+            report.finish(self.time);
         }
     }
 
@@ -727,7 +974,7 @@ impl Player {
     fn set_playback_ready(&mut self, ready: bool, cx: &mut Context<Self>) {
         if self.playback_ready != ready {
             self.playback_ready = ready;
-            if !ready {
+            if !ready && self.foreground {
                 super::shorts_preload::suspend();
             }
             cx.emit(PlayerEvent::PlaybackReadyChanged);
@@ -1110,6 +1357,8 @@ impl Player {
     }
 
     pub fn play(&mut self, video: VideoItem, start: Option<f64>, cx: &mut Context<Self>) {
+        self.remember_played(&video);
+        self.autoplay_next = None;
         #[cfg(feature = "native-vot")]
         {
             self.cancel_vot_translation(cx);
@@ -1120,9 +1369,7 @@ impl Player {
         self.preloaded_until = 0.0;
         self.set_playback_ready(false, cx);
         self.save_progress(true);
-        if let Some(prev) = &self.video {
-            crate::api::web::report_stop(&prev.id, self.time);
-        }
+        self.finish_playback_history();
         let Some(mpv) = self.ensure_mpv(cx) else {
             self.video = Some(video);
             self.sync_idle(cx);
@@ -1138,6 +1385,7 @@ impl Player {
         self.loading = true;
         self.error = None;
         self.time = 0.0;
+        self.last_progress_save = 0.0;
         self.duration = video.duration_secs.unwrap_or(0) as f64;
         self.eof = false;
         self.segments.clear();
@@ -1157,18 +1405,12 @@ impl Player {
         }
         let _ = mpv.command(&["stop"]);
         store::history_add(&video);
-        // with the browser sign-in, the video goes into the account's YouTube history
-        // and the position reported as it plays is where other devices resume
-        crate::api::web::report_start(&video.id, self.duration);
+        self.history_report = crate::api::web::PlaybackReport::new(video.id.clone(), serial);
         self.sync_idle(cx);
         let s = store::settings_snapshot();
         let id = video.id.clone();
-        let resume = if start.is_some() {
-            start
-        } else if s.resume_playback {
-            store::progress_map().get(&id).and_then(|(p, d)| {
-                (*p > 10.0 && (*d <= 0.0 || *p < d - 15.0)).then_some(*p)
-            })
+        let refresh = if s.resume_playback && start.is_none() && !video.is_short {
+            crate::ui::history::refresh_for_playback(cx)
         } else {
             None
         };
@@ -1200,7 +1442,16 @@ impl Player {
             .detach();
         }
         cx.spawn(async move |this, cx| {
-            let res = blocking(move || streams::get_streams(&id)).await;
+            let streams_id = id.clone();
+            let res = blocking(move || streams::get_streams(&streams_id)).await;
+            if res.is_ok() {
+                if let Some(refresh) = refresh {
+                    // Use fresher cross-device progress if it arrives shortly.
+                    // A slow history endpoint must not hold up playback.
+                    let limit = cx.background_executor().timer(std::time::Duration::from_millis(1200));
+                    let _ = futures::future::select(refresh, Box::pin(limit)).await;
+                }
+            }
             let _ = this.update(cx, |p, cx| {
                 if p.load_serial != serial {
                     return;
@@ -1229,6 +1480,7 @@ impl Player {
                         p.streams = Some(info);
                         // default caption
                         let s = store::settings_snapshot();
+                        let resume = start.or_else(|| s.resume_playback.then(|| store::resume_position(&id)).flatten());
                         p.caption = if s.captions_enabled {
                             p.streams.as_ref().and_then(|i| pick_caption(i, &s.captions_lang))
                         } else {
@@ -1484,7 +1736,9 @@ impl Player {
         let (Some(mpv), Some(info)) = (&self.mpv, &self.streams) else { return };
         let _ = mpv.command(&["sub-remove"]);
         if let Some(c) = self.caption.and_then(|i| info.captions.get(i)) {
-            let url = if crate::store::proxy_setting().is_some() {
+            let url = if !info.is_live {
+                crate::player::proxy::local_caption(&c.url)
+            } else if crate::store::proxy_setting().is_some() {
                 crate::player::proxy::local_pass(&c.url)
             } else {
                 c.url.clone()
@@ -1676,6 +1930,9 @@ impl Player {
     pub fn toggle_pause(&mut self, cx: &mut App) {
         if self.eof {
             self.eof = false;
+            if let Some(video) = &self.video {
+                self.history_report = crate::api::web::PlaybackReport::new(video.id.clone(), self.load_serial);
+            }
             self.seek_to(0.0);
             self.set_paused(false, cx);
             return;
@@ -1685,14 +1942,41 @@ impl Player {
     }
 
     pub fn set_paused(&mut self, p: bool, cx: &mut App) {
-        self.paused = p;
+        if !p && store::settings_snapshot().resume_playback {
+            if let Some(position) = self.updated_position_while_paused() {
+                self.seek_to(position);
+            }
+        }
         if let Some(m) = &self.mpv {
             m.set_flag("pause", p);
         }
-        if p {
+        self.update_paused(p);
+        self.sync_idle(cx);
+    }
+
+    fn updated_position_while_paused(&self) -> Option<f64> {
+        if !self.paused || !self.playback_ready || self.loading || self.eof || self.seeking
+            || (self.time - self.last_progress_save).abs() >= 0.5
+        {
+            return None;
+        }
+        let (position, _) = store::playback_position(&self.video.as_ref()?.id)?;
+        (position.is_finite() && (position - self.last_progress_save).abs() >= 1.0).then_some(position)
+    }
+
+    fn update_paused(&mut self, paused: bool) {
+        if self.paused == paused {
+            return;
+        }
+        self.paused = paused;
+        if !self.loading {
+            if let Some(report) = &self.history_report {
+                report.progress(self.time, !paused, true);
+            }
+        }
+        if paused && !self.loading {
             self.save_progress(true);
         }
-        self.sync_idle(cx);
     }
 
     pub fn seek_to(&mut self, t: f64) {
@@ -1722,6 +2006,9 @@ impl Player {
             self.set_seek_cache_target((t < end).then_some((t, end)));
         }
         self.time = t;
+        if let Some(report) = &self.history_report {
+            report.seek(t);
+        }
         if let Some(m) = &self.mpv {
             self.hold_picture = Some(m.presented_frames());
             let _ = m.command(&["seek", &format!("{t}"), mode]);
@@ -1761,6 +2048,11 @@ impl Player {
     }
 
     pub fn set_volume(&mut self, v: f64) {
+        self.set_volume_live(v);
+        self.save_volume();
+    }
+
+    pub(super) fn set_volume_live(&mut self, v: f64) {
         let v = v.clamp(0.0, 150.0);
         self.volume = v;
         if let Some(m) = &self.mpv {
@@ -1769,7 +2061,13 @@ impl Player {
                 m.set_flag("mute", false);
             }
         }
-        store::update_settings(|s| s.volume = v.min(100.0));
+    }
+
+    pub(super) fn save_volume(&self) {
+        let value = self.volume.min(100.0);
+        if store::settings_snapshot().volume != value {
+            store::update_settings(|s| s.volume = value);
+        }
     }
 
     pub fn set_eq_preset(&mut self, preset: &str) {
@@ -1864,9 +2162,7 @@ impl Player {
         self.preloaded_until = 0.0;
         self.set_playback_ready(false, cx);
         self.save_progress(true);
-        if let Some(v) = &self.video {
-            crate::api::web::report_stop(&v.id, self.time);
-        }
+        self.finish_playback_history();
         self.load_serial += 1;
         if let Some(m) = &self.mpv {
             let _ = m.command(&["stop"]);
@@ -1874,8 +2170,9 @@ impl Player {
         self.video = None;
         self.streams = None;
         self.loading = false;
-        self.queue.clear();
-        self.queue_pos = None;
+        self.autoplay_next = None;
+        self.played_before.clear();
+        self.reset_queue();
         if let Some(old) = self.frame.take() {
             cx.drop_image(old, None);
         }
@@ -1907,7 +2204,9 @@ impl Player {
 
 /// Applies changed settings to the running player.
 pub fn apply_settings(cx: &mut App) {
-    player(cx).update(cx, |p, cx| p.apply_settings(cx));
+    for player in tab_players(cx) {
+        player.update(cx, |p, cx| p.apply_settings(cx));
+    }
 }
 
 struct Guard<F: FnMut()>(F);
@@ -2446,5 +2745,58 @@ mod seek_tests {
         assert_eq!(clamp_seek(5.0, 0.0), 5.0);
         assert_eq!(clamp_seek(0.05, 0.05), 0.0);
         assert_eq!(clamp_seek(0.1, 0.1), 0.0);
+    }
+}
+
+/// Appends unseen playlist videos to the queue. When `shuffle` is set, the
+/// upcoming tail after the playing video is shuffled so newly loaded pages are
+/// mixed into playback without moving the current or already-played tracks.
+fn extend_queue(
+    queue: &mut Vec<VideoItem>,
+    pos: Option<usize>,
+    incoming: Vec<VideoItem>,
+    shuffle: bool,
+    rng: &mut impl rand::Rng,
+) -> usize {
+    let added = crate::api::innertube::append_unique_videos(queue, incoming);
+    if added > 0 && shuffle {
+        use rand::seq::SliceRandom;
+        let after = pos.map_or(0, |i| i + 1).min(queue.len());
+        queue[after..].shuffle(rng);
+    }
+    added
+}
+
+#[cfg(test)]
+mod queue_extend_tests {
+    use super::*;
+
+    fn vids(range: std::ops::Range<u32>) -> Vec<VideoItem> {
+        range.map(|i| VideoItem { id: format!("v{i}"), ..Default::default() }).collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn extends_in_order_past_200_and_deduplicates() {
+        let mut q = vids(0..100);
+        let mut rng = rand::rng();
+        assert_eq!(extend_queue(&mut q, Some(0), vids(90..200), false, &mut rng), 100);
+        assert_eq!(extend_queue(&mut q, Some(50), vids(200..320), false, &mut rng), 120);
+        assert_eq!(q.len(), 320);
+        assert_eq!(q[199].id, "v199");
+        assert_eq!(q[200].id, "v200");
+        assert_eq!(q[319].id, "v319");
+    }
+
+    #[::core::prelude::v1::test]
+    fn shuffled_extension_keeps_played_prefix_and_includes_all_new_items() {
+        let mut q = vids(0..100);
+        let mut rng = rand::rng();
+        let added = extend_queue(&mut q, Some(2), vids(100..250), true, &mut rng);
+        assert_eq!(added, 150);
+        assert_eq!(q.len(), 250);
+        // current track and already-played prefix stay fixed
+        assert_eq!((q[0].id.as_str(), q[1].id.as_str(), q[2].id.as_str()), ("v0", "v1", "v2"));
+        let unique: std::collections::HashSet<&str> = q.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(unique.len(), 250);
     }
 }

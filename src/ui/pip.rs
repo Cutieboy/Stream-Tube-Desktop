@@ -1,27 +1,34 @@
 //! Picture-in-picture: the player in a small always-on-top window that stays
 //! visible over other apps.
-use crate::player::controller::player;
+use crate::player::controller::{KeyboardFeedback, Player, player};
 use crate::player::view::PlayerView;
 use crate::ui::*;
 
 #[derive(Default)]
-struct PipWindow(Option<AnyWindowHandle>);
+pub struct PipWindow(Option<(AnyWindowHandle, Entity<Player>)>);
 impl Global for PipWindow {}
 
 pub struct PipView {
     view: Entity<PlayerView>,
+    player: Entity<Player>,
+    focus: FocusHandle,
 }
 
 pub fn handle(cx: &App) -> Option<AnyWindowHandle> {
-    cx.try_global::<PipWindow>().and_then(|p| p.0)
+    cx.try_global::<PipWindow>().and_then(|p| p.0.as_ref().map(|(handle, _)| *handle))
+}
+
+pub(crate) fn owner(cx: &App) -> Option<Entity<Player>> {
+    cx.try_global::<PipWindow>().and_then(|p| p.0.as_ref().map(|(_, player)| player.clone()))
 }
 
 pub fn open(cx: &mut App) {
-    if let Some(h) = cx.try_global::<PipWindow>().and_then(|p| p.0) {
-        if h.update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-        {
-            return;
+    let active = player(cx);
+    if let Some(h) = handle(cx) {
+        if owner(cx).as_ref() == Some(&active) {
+            if h.update(cx, |_, window, _| window.activate_window()).is_ok() { return; }
+        } else {
+            let _ = h.update(cx, |_, window, cx| close(window, cx));
         }
     }
     let size = size(px(480.), px(270.));
@@ -42,20 +49,25 @@ pub fn open(cx: &mut App) {
         is_resizable: true,
         is_minimizable: false,
         window_min_size: Some(gpui_kit::size(px(256.), px(144.))),
+        // never the active window on macOS (see focus), which GPUI otherwise limits to ~30 fps
+        inactive_frame_interval: None,
         ..Default::default()
     };
-    let res = gpui_kit::open_window(opts, cx, |_window, cx| {
-        let pl = player(cx);
+    let res = gpui_kit::open_window(opts, cx, |window, cx| {
+        let pl = active.clone();
         let view = cx.new(|cx| {
-            let mut v = PlayerView::new(pl, false, cx);
+            let mut v = PlayerView::new(pl.clone(), false, cx);
             v.pip = true;
             v
         });
-        cx.new(|_| PipView { view })
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.new(|_| PipView { view, player: pl, focus })
     });
     match res {
         Ok((h, _)) => {
-            cx.set_global(PipWindow(Some(h)));
+            cx.set_global(PipWindow(Some((h, active.clone()))));
+            active.update(cx, |p, cx| p.set_in_pip(true, cx));
             let _ = h.update(cx, |_, window, cx| {
                 crate::idle_inhibit::set_pip_window(cx, Some(window));
             });
@@ -66,10 +78,19 @@ pub fn open(cx: &mut App) {
 }
 
 pub fn close(window: &mut Window, cx: &mut App) {
-    crate::idle_inhibit::set_pip_window(cx, None);
-    cx.set_global(PipWindow(None));
+    clear(cx);
     window.remove_window();
     cx.refresh_windows();
+}
+
+fn clear(cx: &mut App) {
+    let previous = owner(cx);
+    cx.set_global(PipWindow(None));
+    crate::idle_inhibit::set_pip_window(cx, None);
+    if let Some(previous) = previous {
+        previous.update(cx, |p, cx| p.set_in_pip(false, cx));
+    }
+    player(cx).update(cx, |p, cx| p.refresh_idle_guard(cx));
 }
 
 /// Starts moving the window under the pointer, as if its title bar was pressed.
@@ -115,8 +136,7 @@ pub(crate) fn begin_window_move(window: &Window) {
 /// main window shows the video again.
 pub fn window_closed(id: WindowId, cx: &mut App) {
     if handle(cx).is_some_and(|h| h.window_id() == id) {
-        crate::idle_inhibit::set_pip_window(cx, None);
-        cx.set_global(PipWindow(None));
+        clear(cx);
         cx.refresh_windows();
     }
 }
@@ -164,11 +184,68 @@ fn placeholder() -> impl IntoElement {
         )
 }
 
+impl PipView {
+    /// The main window's playback keys, for when the PiP window has the focus.
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &ev.keystroke.modifiers;
+        if m.control || m.platform || m.alt {
+            return;
+        }
+        let k = super::app::shortcut_key(&ev.keystroke.key);
+        if k == "escape" {
+            close(window, cx);
+            return;
+        }
+        let key = match ev.keystroke.key_char.as_deref() {
+            Some(c @ ("-" | "+" | "<" | ">")) => c,
+            _ => k,
+        };
+        let step = crate::store::settings_snapshot().seek_step;
+        let handled = self.player.update(cx, |pl, cx| {
+            if pl.video.is_none() {
+                return false;
+            }
+            match (key, m.shift) {
+                ("space", _) | ("k", false) => {
+                    if !ev.is_held {
+                        pl.toggle_pause(cx);
+                    }
+                }
+                ("j", false) => pl.seek_by(-10.0),
+                ("l", false) => pl.seek_by(10.0),
+                ("left" | "right", _) => {
+                    let before = pl.time;
+                    pl.seek_by(if key == "left" { -step } else { step });
+                    pl.show_keyboard_feedback(KeyboardFeedback::Seek(pl.time - before), cx);
+                }
+                ("up" | "down", _) => {
+                    pl.set_volume(pl.volume + if key == "up" { 5.0 } else { -5.0 });
+                    pl.show_keyboard_feedback(KeyboardFeedback::Volume(pl.volume), cx);
+                }
+                ("m", false) => pl.toggle_mute(),
+                ("," | "." | "=", true) | ("<" | ">" | "-" | "+", _) => {
+                    pl.step_speed(matches!(key, "." | "=" | ">" | "+"));
+                    crate::ui::toast(cx, crate::i18n::tf!("Speed {0}x", format_args!("{:.2}", pl.speed)));
+                }
+                _ => return false,
+            }
+            cx.notify();
+            true
+        });
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+}
+
 impl Render for PipView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("pip")
             .group("pip")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .relative()
             .size_full()
             .bg(black())

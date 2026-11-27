@@ -135,6 +135,33 @@ mod tests {
         assert_eq!(bytes, b"slow!");
         assert_eq!(progress, 5);
     }
+
+    #[test]
+    fn tracking_requests_do_not_follow_redirects() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let redirect = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = destination.local_addr().unwrap();
+        let url = format!("http://{}/stats", redirect.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = redirect.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{target}/other\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        let status = super::tracking_status(&url, &[("Cookie", "test=synthetic")]).unwrap();
+        assert_eq!(status, 302);
+        server.join().unwrap();
+        assert_eq!(destination.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
 }
 
 pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
@@ -158,6 +185,20 @@ pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
 
 pub fn get_text(url: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&get_bytes(url, &[])?).into_owned())
+}
+
+/// Playback tracking URLs carry account data. Do not forward their headers to
+/// redirects, and keep the reporter's network wait bounded.
+pub(super) fn tracking_status(url: &str, headers: &[(&str, &str)]) -> std::result::Result<u16, ureq::Error> {
+    let mut req = agent().get(url)
+        .config()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build();
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    req.call().map(|response| response.status().as_u16())
 }
 
 pub fn get_json(url: &str) -> Result<Value> {
@@ -201,15 +242,28 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
 
 /// POST returning the status code and JSON body even for error statuses.
 pub fn post_json_status(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<(u16, Value)> {
-    let mut req = agent().post(url).header("Content-Type", "application/json");
+    send_json_status(agent().post(url), body, headers)
+}
+
+pub(super) fn post_session_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<(u16, Value)> {
+    let request = agent().post(url).config().max_redirects(0).build();
+    send_json_status(request, body, headers)
+}
+
+fn send_json_status(
+    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    body: &Value,
+    headers: &[(&str, &str)],
+) -> Result<(u16, Value)> {
+    let mut req = request.header("Content-Type", "application/json");
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
     let mut resp = req
         .send(serde_json::to_vec(body)?)
-        .with_context(|| format!("POST {url}"))?;
+        .with_context(|| "POST JSON request failed")?;
     let status = resp.status().as_u16();
-    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    let text = resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string()?;
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 
