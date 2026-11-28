@@ -2,315 +2,115 @@
   <img src="assets/logo.png" alt="Stream Tube" width="120">
 </p>
 
-<h1 align="center">Stream Tube</h1>
+<h1 align="center">Stream Tube — русскоязычный форк</h1>
 
 <p align="center">
-  A native YouTube client for Windows and Linux, written in Rust.<br>
-  No browser, no ads, no tracking. SponsorBlock, DeArrow and Return YouTube Dislike built in.
+  Нативный клиент YouTube для Windows и Linux на Rust и GPUI.<br>
+  Без браузера, рекламы и встроенного отслеживания. SponsorBlock, DeArrow и Return YouTube Dislike.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6" alt="Windows and Linux">
-  <img src="https://img.shields.io/github/v/release/Avaneesh-Inamdar/Stream-Tube-Desktop?include_prereleases&sort=semver&label=release" alt="Latest release">
-  <a href="https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases"><img src="https://img.shields.io/github/downloads/Avaneesh-Inamdar/Stream-Tube-Desktop/total?label=downloads&color=FF0033&cacheSeconds=3600" alt="Total downloads"></a>
-  <img src="https://img.shields.io/badge/built%20with-Rust-B7410E" alt="Rust">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+  <img src="https://img.shields.io/badge/платформы-Windows%20%7C%20Linux-0078D6" alt="Windows и Linux">
+  <img src="https://img.shields.io/badge/Rust-2024-B7410E" alt="Rust">
+  <img src="https://img.shields.io/badge/лицензия-MIT-green" alt="MIT license">
+  <img src="https://img.shields.io/badge/основа-upstream%20v1.0.1-blue" alt="Upstream v1.0.1">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/home.png" alt="Home feed" width="900">
+  <img src="docs/screenshots/home.png" alt="Главная страница Stream Tube" width="900">
 </p>
 
-## Why
+**Это независимый форк проекта [Avaneesh-Inamdar/Stream-Tube-Desktop](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop).** Мы сохраняем совместимость с основной разработкой, переносим её исправления и дополнительно развиваем собственные функции. Этот репозиторий не является официальным проектом автора оригинала.
 
-I wanted YouTube on my desktop without keeping a browser tab open, and without the
-ads, autoplaying junk and sponsor reads. The existing options were either Electron
-apps or web frontends that break every other week.
-Stream Tube is a single native app: the UI is drawn on the GPU with
-[GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), and video
-goes through libmpv, so it starts fast and scrolls smoothly even with big feeds.
+## Чем наш форк отличается от оригинала
 
-## What it does
+### Уже реализовано в нашей ветке `feature/native-vot`
 
-**No ads, anywhere**
-- No pre-roll, mid-roll or overlay ads: the app plays the video stream directly, so YouTube's ads are never loaded
-- No promoted videos, banners or sponsored cards in Home, search or Shorts
-- Sponsor reads inside videos are skipped too, with SponsorBlock (below)
-- Nothing to install or keep updated: it isn't an ad blocker that YouTube can break, ads simply aren't part of how the app plays video
+- **Автоматическая русская AI-озвучка (Native VOT / Yandex).** Для видео с определённым исходным языком, отличным от русского, приложение автоматически запрашивает русскую озвучку. Видео на русском пропускаются; неизвестный язык не угадывается.
+- **Оригинальная дорожка сохраняется.** Перевод добавляется как дополнительная аудиодорожка и смешивается с исходной. Это не простая замена оригинального звука.
+- **Отмена и повторный запуск озвучки.** Перевод можно остановить; после отмены меню позволяет запустить его снова для того же ролика, если язык оригинала известен и не русский.
+- **Встроенный тракт интеграции VOT.** Реализованы клиент протокола Yandex, обработка запроса исходного аудио, получение переведённой дорожки и её подключение к libmpv. Данные для перевода передаются сервису Yandex согласно логике Native VOT.
+- **Обновление базы до upstream v1.0.1.** В форк включены изменения основной разработки, в том числе исправления регрессий плеера и обновления интерфейса.
 
-**Watching**
-- Home, Shorts, Subscriptions, Explore categories, channels (including their courses and shows), and playlists
-- Search with filters, suggestions, recent searches and more results as you scroll
-- A personal Home without an account: "For you" recommends videos related to what you've watched and searched in the app, mixed with new uploads from your subscriptions. Signed in, Home is your own YouTube Home feed
-- A *Recently uploaded* chip on Home, like youtube.com's: videos from your Home feed and subscriptions uploaded in the last two weeks, newest first
-- Hover a video title in a grid or list to read the full title
-- Ctrl+click a link or middle-click a video to open it in a background tab. A video's menu also has *Open in new tab*. Switch with Ctrl+Tab, Ctrl+1…9 or a click. Ctrl+T opens a new tab. Ctrl+W or a middle click on the tab closes it.
-- Videos made for kids (YouTube Kids) play and download like any other video
-- Old video annotations are back: notes, speech bubbles and clickable links from YouTube's annotation archive, drawn over the video where they used to be (turn them off in *Settings → Player* or from the player's gear menu)
-- Arabic, Hebrew and other right-to-left text is shown in the right order
-- Shorts follow your account's recommendations when you're signed in, or start from the Shorts you watched last
-- Download the current Short from the vertical player's download button
-- libmpv player with hardware decoding, codec preference (AV1, VP9 or H.264), 360p up to 4K, enhanced bitrate, speed control (remembered per channel if you want), captions you can style (font, colour, opacity, background and edge, with a live preview), chapters and seek-bar preview thumbnails
-- A chapters panel beside the player, like youtube.com: click the chapter name in the player bar (or *View all* under the description) to list every chapter with its thumbnail, follow the one playing, and jump to any of them
-- Timestamps in descriptions and comments seek the video and bring the player back into view
-- Resumes where you left off, remembers your last quality, autoplays the next video or loops, and plays whole playlists as a queue
-- Turn on *Original video titles* in Settings to show the creator's title when opening a video.
-- Hover over the video to step through available resolutions or adjust playback speed in 0.5× increments. Click the speed to reset it to 1×.
-- The picture-in-picture button opens the draggable in-app miniplayer or a floating window above other apps. Choose the mode in *Settings → Player*. Theater mode and fullscreen are also available, and the app remembers your theater setting.
-- Keeps playing when minimized, or pauses and resumes when you come back. On Windows, active video playback keeps the display awake.
-- Windows media controls can pause playback, resume it and move through the video queue.
-- Music: signed in, *Explore → Music* shows YouTube's music picks for your account, and each song plays on as its mix. Music mode, offered when a mix starts or from the player's note button, works like YouTube Music: a player bar along the bottom of every page and a *Now playing* view with the cover art or the video beside what plays next.
-- On Windows, *Settings → General → Minimize to tray* keeps Stream Tube in the notification area when you minimize or close the window. Use the tray icon to reopen or quit the app.
-- Start *Cast over LAN* in Settings and open the temporary link on a phone on the same trusted network. If the desktop has more than one local address, choose the one on your phone's network. Paste a YouTube video link to play it on the desktop.
-- Turn on *Independent tab playback* and restart Stream Tube to play up to three tabs at once. Each tab keeps its own queue. Background tabs play audio, and a tab with a floating picture-in-picture window keeps showing video there.
-- Live streams with live chat (Top chat or every message), and chatting when signed in
-- Shorts in a vertical player that moves to the next one by itself, or open them in the regular player. Shorts comments open their replies as threads too
-- Hold Space or press and hold the main video to play at 2x
-- Press `+` / `-` or `>` / `<` to move to the next or previous 0.25x playback speed step
-- Hover previews: rest the pointer on a thumbnail and it plays inside it, muted, with a seek bar to skip around
-- Most replayed graph with "jump ahead", ambient glow around the player (on or off from the player's gear menu), force original audio instead of auto-dubbing
-- Aspect ratio controls for ultrawide screens, like the Ultrawidify extension: *Auto* finds a film's black bars and crops them away so it fills a 21:9 or 32:9 monitor, or pick 21:9, 18:9 or 32:9, *Zoom to fill* or *Stretch*. Choose it from the player's gear menu or *Settings → Player*, or press *Z* to cycle
-- A screenshot button in the player bar
-- Step one frame at a time with `,` or `.` while paused, or with Previous frame and Next frame in the player's right-click menu
-- Comments sorted by Top, Timed or Newest. *Timed* works like youtube.com: comments that mention a moment of the video appear as playback reaches it
-- Comments show animated GIFs, stickers and channel emojis, and replies are drawn as threads, with answers to a reply nested under it. Long comments and channel descriptions are shortened with *Read more* / *Show more*
-- Keyboard shortcuts for playback, seek, volume, captions, fullscreen, theater, picture-in-picture and the queue. Z changes the aspect ratio and Ctrl+←/→ changes chapters. Playback letter keys also work with the Russian layout.
-- Arrow keys briefly show the volume or the number of seconds skipped over the video
-- "Open in external player" with no setup: it uses VLC or mpv if one is installed, otherwise your default video player, and continues from where you were
-- Right-click the video for loop, copy link (optionally at the current time), screenshot and **Stats for nerds**: resolution, codecs, dropped frames, hardware decoding, bitrate, buffer health and connection speed, updated live (also *Shift+I*)
+> Важно: перечисленные возможности Native VOT находятся в ветке [`feature/native-vot`](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot). Они не входили в базовую ветку `main` до публикации этой ветки. Проверяйте выбранную ветку перед сборкой.
 
-**Saves data**
-- Audio only mode fetches just the audio stream, so podcasts, music and talks use a fraction of the data
-- Pick a lower default quality, and turn off hover previews or seek-bar thumbnails if you're on a metered connection
+### В разработке
 
-**Premium features, free**
-- No ads, background play, picture-in-picture, downloads, jump ahead and enhanced bitrate all work without YouTube Premium and without signing in
+- **Расширенный аудиомикшер VOT.** Утверждён дизайн пресетов Smart Mix, Fixed Reduce, Balanced и Translation Only, независимой регулировки громкости оригинала и перевода, Smart Ducking, фиксированного приглушения, связывания уровней и Audio Booster. Реализация ещё не завершена — не считайте эти элементы доступными в текущей сборке.
 
-**Less noise**
-- SponsorBlock with per-category behaviour: skip automatically, ask, only mark it on the seek bar, or ignore
-- Use your own SponsorBlock private ID and see your contribution stats (segments, skips by others, time saved)
-- DeArrow titles and thumbnails, so you see what a video is actually about
-- Return YouTube Dislike counts
-- Hide Shorts, live streams, premieres, watched videos, comments, related videos, description, chapters, channel avatars, view counts and Explore
-- Block channels or keywords from every feed
+## Что представляет собой Stream Tube
 
-**Your data stays yours**
-- Subscriptions can live locally. The feed is built by fetching each channel directly, no account needed
-- Sign in with your Google account to get your own Home feed, subscriptions, playlists, likes and subscribe button. Stream Tube opens youtube.com/activate in your default browser with the sign-in code already filled in, so you only pick your account and allow access. Stream Tube imports your YouTube watch history and recent searches automatically after sign-in
-- Sign in to YouTube to open Watch later, Liked videos and any account Favorites playlist from the sidebar. The local playlists are available in Library.
-- Signed in, videos play through YouTube's TV client as your account: no "confirm you're not a bot" checks, and age-restricted videos play. The JavaScript puzzles in YouTube's stream URLs are solved with the scripts from [yt-dlp/ejs](https://github.com/yt-dlp/ejs) in a built-in QuickJS engine, or in [Deno](https://deno.com) or [Node.js](https://nodejs.org) when one is installed, which is a few times faster
-- Videos you watch in Stream Tube and the positions you stop at go back to your YouTube account through the same sign-in, so other devices resume where you left off. If you prefer, connect a browser session instead under *Settings → General → YouTube watch history*: sign in with a fresh browser profile (Chrome, Edge, Brave or Chromium) that is deleted afterwards, or load a `cookies.txt` file
-- Your YouTube watch history refreshes in the background and when you return to Stream Tube
-- History, watch later, favourites and playlists are stored in a local SQLite database, and you can pause or clear history at any time
-- Import from YouTube Takeout, NewPipe, FreeTube or OPML. Export to NewPipe JSON, YouTube CSV, OPML or a full backup
+Stream Tube — самостоятельное настольное приложение, а не оболочка над сайтом. Интерфейс рисуется на GPU с помощью [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), воспроизведение выполняется через [libmpv](https://mpv.io/). Приложение написано на Rust и рассчитано на Windows и Linux.
 
-**Downloads**
-- Download video or audio in any quality through yt-dlp, with SponsorBlock chapters, from a download manager with progress
-- Save a transcript as plain text (.txt) or timestamped subtitles (.srt) from the Download menu. A single caption track downloads immediately. If several tracks are available, choose the language; automatically generated tracks are labeled in the picker.
-- Without yt-dlp it falls back to the built-in downloader (360p/720p or audio)
-- yt-dlp and FFmpeg can be fetched from inside the app, on Windows and Linux (*Settings → Downloads*), with a progress bar, so nothing has to be installed by hand
+### Просмотр видео
 
-**Open from the browser**
-- The [Stream Tube userscript](userscript/stream-tube.user.js) adds an *Open in Stream Tube* button to youtube.com (or press Alt+S). The video continues in the app from where you were. Install it with Tampermonkey or Violentmonkey; it can also send every video to the app by itself
-- `streamtube://open?url=<YouTube link>` links open the app, which is set up when you install it (or the first time the portable build runs)
+- Главная страница, Shorts, подписки, категории Explore, каналы, плейлисты и поиск с фильтрами и подсказками.
+- Авторизованная главная страница YouTube или персональная локальная лента без входа в аккаунт.
+- Аппаратное декодирование, кодеки AV1 / VP9 / H.264, качество от 360p до 4K, управление скоростью и запоминание позиции просмотра.
+- Субтитры с настройкой шрифта, цвета, размера, прозрачности, фона и обводки; главы, превью кадров и график наиболее просматриваемых моментов.
+- Полноэкранный режим, режим кинотеатра, картинка-в-картинке и мини-плеер.
+- Shorts с вертикальным плеером, прямые эфиры и чат при входе в аккаунт.
+- Музыкальный режим и воспроизведение очереди.
 
-**Network**
-- A proxy setting (HTTP or SOCKS) that covers browsing, playback, thumbnails, downloads and sign-in
-- On Linux, a choice of Wayland or X11, with an automatic switch to X11 if a Wayland window never shows up (ChromeOS)
-- IPv4-only mode applies to new requests as soon as you change it. You can also choose a playback client (TV, visionOS, Android VR or yt-dlp).
+### Меньше рекламы и отвлекающего контента
 
-**Looks the way you like**
-- Dark, light or follow Windows
-- Seven accent colours used across the app, and the app icon changes colour to match, on the taskbar and on your desktop shortcuts too
-- Interface scaling, density, thumbnail corner style, grid columns, start page, language and region
-- English, Azerbaijani, French, German, Japanese, Kazakh, Russian, Turkish, Ukrainian, Simplified Chinese and Traditional Chinese in *Settings → General → App language*. YouTube has a separate language setting.
-- Smooth page, dialog and menu transitions, and mouse-wheel scrolling that glides instead of jumping
-- Scrollbars you can drag (shown on hover, or always), and pages scroll from the keyboard too: Page Up/Down, Home/End, the arrow keys and Space
+- Реклама YouTube не загружается как часть воспроизводимого видеопотока.
+- SponsorBlock: автоматический пропуск, подтверждение, отметка на шкале или отключение по категориям.
+- DeArrow: альтернативные заголовки и миниатюры.
+- Return YouTube Dislike: отображение оценок «не нравится».
+- Фильтры Shorts, эфиров, премьер, просмотренных видео, комментариев и других элементов; блокировка каналов и ключевых слов.
 
-**Keeps itself up to date**
-- Checks for new releases at startup and installs them in one click, and can update yt-dlp for you. Every download is checked against its SHA-256 before it is used
+### Загрузка и работа с данными
 
-## Screenshots
+- Загрузка видео и аудио через yt-dlp, встроенный загрузчик как резервный вариант, поддержка FFmpeg.
+- Экспорт и импорт подписок и плейлистов; импорт YouTube Takeout, NewPipe, FreeTube и OPML.
+- История, подписки, настройки и плейлисты хранятся локально в SQLite.
+- Вход через Google для собственной ленты, подписок, плейлистов и синхронизации истории просмотров.
+- Пользовательский HTTP/SOCKS-прокси, режим IPv4 и выбор клиента воспроизведения.
+- Пользовательский скрипт [`stream-tube.user.js`](userscript/stream-tube.user.js) добавляет кнопку открытия видео в приложении на youtube.com.
 
-<table>
-  <tr>
-    <td><img src="docs/screenshots/live.png" alt="Live stream with live chat"></td>
-    <td><img src="docs/screenshots/search.png" alt="Search results"></td>
-  </tr>
-  <tr>
-    <td align="center">Live streams with chat</td>
-    <td align="center">Search</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/settings.png" alt="General settings"></td>
-    <td><img src="docs/screenshots/sponsorblock.png" alt="SponsorBlock settings"></td>
-  </tr>
-  <tr>
-    <td align="center">Settings</td>
-    <td align="center">SponsorBlock and DeArrow</td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/stats.png" alt="Stats for nerds" width="60%"><br>Stats for nerds</td>
-  </tr>
-</table>
+## Получение исходного кода
 
-## Install
+- **Оригинальный проект:** [Avaneesh-Inamdar/Stream-Tube-Desktop](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop)
+- **Наш форк:** [Cutieboy/Stream-Tube-Desktop](https://github.com/Cutieboy/Stream-Tube-Desktop)
+- **Ветка с Native VOT:** [feature/native-vot](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot)
+- **Изменения нашей ветки:** [сравнение feature/native-vot с upstream v1.0.1](https://github.com/Cutieboy/Stream-Tube-Desktop/compare/30182085588a60f6d9251c42491d7c6990a782ac...feature/native-vot)
+- **Релизы оригинального проекта:** [Releases upstream](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases). Они относятся к оригинальному репозиторию; этот форк не обещает собственные готовые бинарники, пока не опубликованы его отдельные релизы.
 
-Get the latest build from the [Releases page](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases).
-This is an early alpha, so expect rough edges.
+## Сборка из исходников
 
-**Windows 10/11 (64-bit)**: run `StreamTube-<version>-setup.exe`. It installs for
-your user only, so no administrator prompt, and the app updates itself when a new
-release comes out (*Settings → About*).
-To run it without installing, choose *Extract All* on
-`StreamTube-<version>-windows-x64.zip`, then open `streamtube.exe` in the extracted
-folder with `libmpv-2.dll` beside it. It doesn't need the Visual C++ runtime.
-After you extract a build with portable update support, use *Settings → About*
-for future updates. Stream Tube replaces the app files in that folder and
-restarts with the same settings and history.
-Older PCs whose graphics driver has no Vulkan support (for example Intel HD 4000)
-work too: the app carries its own Vulkan loader for libmpv and uses it only when
-Windows doesn't have one.
+Требуются:
 
-**Debian, Ubuntu, Mint**: install the `.deb`. This also installs libmpv:
+- Rust (edition 2024; ориентируйтесь на минимальную версию из текущего `Cargo.toml` и CI).
+- `libmpv`; на Windows нужен `libmpv-2.dll` в `third_party/mpv/`.
+- `yt-dlp` и FFmpeg — рекомендуются для загрузок и дополнительных режимов работы.
 
-```sh
-sudo apt install ./streamtube_1.0.1_amd64.deb
-```
-
-**Fedora, openSUSE**: install the `.rpm`:
-
-```sh
-sudo dnf install ./streamtube-1.0.1.x86_64.rpm
-```
-
-**Any Linux (x86_64), nothing to install**: download the AppImage, make it executable
-and run it. libmpv is inside, so video plays without installing anything else:
-
-```sh
-chmod +x StreamTube-1.0.1-x86_64.AppImage
-./StreamTube-1.0.1-x86_64.AppImage
-```
-
-**Other Linux (x86_64), installed for your user**: unpack `StreamTube-<version>-linux-x86_64.tar.gz` and run
-`./install.sh`. It puts the app in `~/.local/bin` and adds a menu entry.
-Video plays through libmpv, so install it if you don't have it:
-
-```sh
-sudo apt install libmpv2      # Debian 12+, Ubuntu 24.04+ (Ubuntu 22.04: libmpv1)
-sudo dnf install mpv-libs     # Fedora
-sudo pacman -S mpv            # Arch
-```
-
-**macOS (Apple Silicon), unofficial.** Releases may include a
-`StreamTube-<version>-macos-arm64-UNOFFICIAL.zip`. It is built from the
-[`community/macos-apple-silicon`](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/tree/community/macos-apple-silicon)
-branch, contributed by [William Wessex](https://github.com/wwessex). I don't have a
-Mac, so keeping that branch up to date and packaging it is done with the help of AI.
-It is **not tested on a real Mac by the maintainer** and isn't supported: use it at
-your own risk.
-It needs `brew install mpv`, and since it isn't notarised, macOS will warn before
-opening it.
-
-Downloads above 360p need yt-dlp and FFmpeg. The app offers to fetch both the first
-time you need them, on Windows and Linux, or get them any time from *Settings → Downloads*.
-You can also install them with your package manager instead.
-
-### Verifying a download
-
-Every file on a release is built by the public [Release workflow](.github/workflows/release.yml)
-on GitHub's runners. Each release lists the files' SHA-256 checksums in `SHA256SUMS.txt`,
-and each file has a signed build provenance attestation that ties it to the workflow
-run that built it. With the [GitHub CLI](https://cli.github.com):
-
-```sh
-gh attestation verify StreamTube-1.0.1-setup.exe --repo Avaneesh-Inamdar/Stream-Tube-Desktop
-```
-
-Check a download against those before running it. The in-app updater also checks
-the installer's SHA-256 before running it.
-
-## Building
-
-You need:
-
-- **Rust 1.85 or newer** (the crate uses the 2024 edition). Get it from [rustup.rs](https://rustup.rs).
-- **libmpv** — download a `mpv-dev-x86_64` archive from
-  [shinchiro's mpv builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases)
-  and put `libmpv-2.dll` in `third_party/mpv/`. It isn't in the repo because it's over 100 MB.
-- **yt-dlp** (optional, recommended) — on your `PATH`, or point to it in
-  *Settings → Backend & network*. It's used for downloads and as a fallback when
-  the built-in extractor can't get a stream.
-
-Then:
+Клонировать форк и собрать основную ветку:
 
 ```powershell
-git clone https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop.git
+git clone https://github.com/Cutieboy/Stream-Tube-Desktop.git
 cd Stream-Tube-Desktop
 cargo build --release
 ```
 
-The executable ends up at `target\release\streamtube.exe`. To run it somewhere
-else, copy `libmpv-2.dll` next to it.
-
-To build the installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run:
+Собрать ветку с Native VOT:
 
 ```powershell
-ISCC.exe /DAppVersion=1.0.1 installer\streamtube.iss
+git switch feature/native-vot
+cargo build --release
 ```
 
-It lands in `dist\`. On Linux, install the packages listed in
-[`.github/workflows/linux.yml`](.github/workflows/linux.yml) and run `cargo build --release`.
+Для сборки без Native VOT используйте `cargo build --release --no-default-features`.
 
-## Where things are stored
+## Статус и оговорки
 
-History and subscriptions go in `%APPDATA%\StreamTube\streamtube.db` on
-Windows and `~/.local/share/StreamTube/streamtube.db` on Linux. Settings (content
-filters, SponsorBlock choices and everything else) are kept in `settings.json` in the
-same folder, so they survive updates and signing out. If the database is ever
-damaged, it is rebuilt from what can still be read at the next start, and the
-damaged file is kept beside it. Set `STREAMTUBE_DATA_DIR` to keep everything
-somewhere else (for example a portable copy).
-If you used the app back when it was called Ferrotube, your old data is moved
-over automatically on first launch.
+- Разработка форка ведётся отдельно от оригинального репозитория; новые функции сначала могут появляться в экспериментальных ветках.
+- Native VOT использует внешний сервис Yandex. При переводе сервису отправляются URL/метаданные видео, а в сценариях `AUDIO_REQUESTED` — исходные аудиоданные для обработки. Учитывайте это перед использованием функции.
+- Микшер VOT описан как следующий этап разработки, но пока не реализован.
+- Проект не связан с YouTube или Google и не одобряется ими.
 
-## Project layout
+## Благодарности и лицензия
 
-```
-src/
-  api/       Innertube client, stream extraction, sign-in, SponsorBlock/DeArrow/RYD
-  player/    libmpv binding, playback controller, player UI, local stream proxy
-  ui/        app shell, pages (home, watch, shorts, settings, ...), cards, PiP window
-  feed.rs    local subscription feed
-  import.rs  Takeout / NewPipe / FreeTube / OPML import
-  store.rs   SQLite storage
-```
+Основная кодовая база и большая часть функций созданы автором оригинального Stream Tube и участниками сообщества. Мы сохраняем ссылки на исходный проект и его авторов, а в форке отдельно развиваем Native VOT и последующие дополнения.
 
-## Known issues
-
-- YouTube sometimes answers with "Sign in to confirm you're not a bot". Signing in
-  inside the app avoids it; otherwise updating yt-dlp usually fixes it.
-- Windows is the main platform. The Linux build is new and less tested; macOS isn't built yet.
-
-## Contributing
-
-Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build,
-what makes a PR easy to merge, and what won't be accepted.
-
-## Credits
-
-Stream Tube leans on a lot of other people's work:
-[mpv](https://mpv.io), [yt-dlp](https://github.com/yt-dlp/yt-dlp),
-[SponsorBlock](https://sponsor.ajay.app), [DeArrow](https://dearrow.ajay.app),
-[Return YouTube Dislike](https://returnyoutubedislike.com),
-[GPUI](https://www.gpui.rs), [FFmpeg](https://ffmpeg.org) and the annotation archive saved by
-[Archive Team](https://wiki.archiveteam.org/index.php/YouTube/Annotations).
-
-Thanks also to everyone who has sent fixes and features; each release's notes name
-who did what, and the full list is on the [contributors page](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/graphs/contributors).
-
-It's an independent project and isn't affiliated with or endorsed by YouTube or Google.
-
-## License
-
-[MIT](LICENSE)
+Лицензия — [MIT](LICENSE). Благодарности за используемые библиотеки и проекты см. в оригинальном README и файлах лицензий репозитория.
