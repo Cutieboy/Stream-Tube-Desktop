@@ -776,12 +776,10 @@ impl Player {
             return;
         }
         let live = video.is_live || self.streams.as_ref().is_some_and(|info| info.is_live);
-        let position = self
-            .mpv
-            .as_ref()
-            .and_then(|mpv| mpv.get_f64("time-pos"))
-            .unwrap_or(self.time);
-        if live && self.live_rejoins < 5 && !self.loop_video {
+        let position = self.mpv.as_ref().and_then(|mpv| mpv.get_f64("time-pos")).unwrap_or(self.time);
+        // a live stream has no start to loop back to (youtube.com offers no Loop there)
+        let looping = self.loop_video && !live;
+        if live && self.live_rejoins < 5 {
             // A live HLS playlist can stop refreshing mid-stream (the URL
             // expired, a reload failed) and mpv reports the end. Ask YouTube
             // again: still live means join it again, ended means play on.
@@ -797,7 +795,7 @@ impl Player {
         }
         self.eof = true;
         self.time = position;
-        if self.loop_video {
+        if looping {
             self.eof = false;
             self.save_progress(true);
             if let Some(report) = &self.history_report {
@@ -1652,6 +1650,7 @@ impl Player {
                     }
                     Err(error) => {
                         let message = error.to_string();
+                        clear_vot_mixer_preview(&mut player.vot_mixer_preview);
                         player.vot_cancel = None;
                         player.vot_original_audio_id = None;
                         player.vot_video_id = None;
@@ -1955,17 +1954,11 @@ impl Player {
         let src = match selection {
             Some(streams::PlaybackStream::Hls(url)) if info.hls_only || is_short => {
                 let audio = streams::hls_audio_choice(&info, self.audio_track.as_deref());
-                let source = super::proxy::playback_hls(
-                    url,
-                    self.quality,
-                    audio.as_deref(),
-                    self.recovering_picture,
-                );
-                if is_short
-                    && !self.recovering_picture
-                    && source != url
-                    && start.unwrap_or(0.0) == 0.0
-                {
+                let source = super::proxy::playback_hls(url, self.quality, audio.as_deref(), self.recovering_picture);
+                if !is_short && !info.is_live && source != url {
+                    super::proxy::prefetch_opening(url, self.quality, audio.as_deref(), self.recovering_picture, start.unwrap_or(0.0));
+                }
+                if is_short && !self.recovering_picture && source != url && start.unwrap_or(0.0) == 0.0 {
                     opening = super::shorts_preload::hls_opening_seconds(
                         url,
                         self.quality,
@@ -3520,6 +3513,11 @@ fn update_vot_mixer_preview(
 }
 
 #[cfg(feature = "native-vot")]
+fn clear_vot_mixer_preview(preview: &mut Option<VotMixerSettings>) {
+    *preview = None;
+}
+
+#[cfg(feature = "native-vot")]
 fn active_vot_graph_ids(
     cancelled: bool,
     current_video_id: Option<&str>,
@@ -3539,8 +3537,8 @@ fn active_vot_graph_ids(
 #[cfg(test)]
 mod vot_mixer_controller_tests {
     use super::{
-        VotMixerSettings, active_vot_graph_ids, effective_vot_mixer_settings,
-        update_vot_mixer_preview,
+        VotMixerSettings, active_vot_graph_ids, clear_vot_mixer_preview,
+        effective_vot_mixer_settings, update_vot_mixer_preview,
     };
 
     #[test]
@@ -3556,6 +3554,22 @@ mod vot_mixer_controller_tests {
         assert!(update_vot_mixer_preview(&mut preview, changed, true));
         assert!(preview.is_none());
         assert_eq!(effective_vot_mixer_settings(preview, persisted), persisted);
+    }
+
+    #[test]
+    fn terminal_voice_over_error_clears_transient_mixer_preview() {
+        let mut preview = Some(VotMixerSettings {
+            original_volume: 0.37,
+            ..VotMixerSettings::default()
+        });
+
+        clear_vot_mixer_preview(&mut preview);
+
+        assert!(preview.is_none());
+        assert_eq!(
+            effective_vot_mixer_settings(preview, VotMixerSettings::default()),
+            VotMixerSettings::default()
+        );
     }
 
     #[test]

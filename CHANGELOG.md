@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-29 — Upstream 1.0.2 integration candidate and Native VOT mixer hardening
+
+- Integrated upstream `main` at `59fad98695499f17f79081d7250c6b6a15431f63` into the fork candidate based on `2724297f0b362a5a0796dfea9d40a2a3d2136f72`; resolved overlapping player and locale changes while preserving fork-specific VOT code.
+- Fixed linked Original/Translation slider thumb synchronization in both directions without dispatching a second slider event.
+- Clear transient mixer preview on terminal VOT job failure; added regression coverage.
+- Locale parity: 10 JSON files x 936 keys, identical key sets.
+- Validation: serial suite 172 passed / 0 failed / 38 ignored; no-default-features check passed; pinned libmpv graph/track/cleanup runtime test passed. A parallel-only localhost range-prefetch test reset was isolated and passed on retry.
+- Release build and final EXE/install verification are pending.
+
 ## 2026-11-26 — Workspace bootstrap and VOT feasibility research
 
 - Cloned the public Cutieboy fork into the canonical workspace and checked out `feature/native-vot`.

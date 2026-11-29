@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/платформы-Windows%20%7C%20Linux-0078D6" alt="Windows и Linux">
   <img src="https://img.shields.io/badge/Rust-2024-B7410E" alt="Rust">
   <img src="https://img.shields.io/badge/лицензия-MIT-green" alt="MIT license">
-  <img src="https://img.shields.io/badge/основа-upstream%20v1.0.1-blue" alt="Upstream v1.0.1">
+  <img src="https://img.shields.io/badge/основа-upstream%20v1.0.2-blue" alt="Upstream v1.0.1">
 </p>
 
 <p align="center">
@@ -30,13 +30,13 @@
 - **Оригинальная дорожка сохраняется.** Перевод добавляется как дополнительная аудиодорожка и смешивается с исходной. Это не простая замена оригинального звука.
 - **Отмена и повторный запуск озвучки.** Перевод можно остановить; после отмены меню позволяет запустить его снова для того же ролика, если язык оригинала известен и не русский.
 - **Встроенный тракт интеграции VOT.** Реализованы клиент протокола Yandex, обработка запроса исходного аудио, получение переведённой дорожки и её подключение к libmpv. Данные для перевода передаются сервису Yandex согласно логике Native VOT.
-- **Обновление базы до upstream v1.0.1.** В форк включены изменения основной разработки, в том числе исправления регрессий плеера и обновления интерфейса.
+- **Обновление базы до upstream v1.0.2 (интеграция текущей основной ветки оригинала).** В форк включены изменения основной разработки, в том числе исправления регрессий плеера и обновления интерфейса.
 
 > Важно: перечисленные возможности Native VOT находятся в ветке [`feature/native-vot`](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot). Они не входили в базовую ветку `main` до публикации этой ветки. Проверяйте выбранную ветку перед сборкой.
 
-### В разработке
+### Аудиомикшер Native VOT
 
-- **Расширенный аудиомикшер VOT.** Утверждён дизайн пресетов Smart Mix, Fixed Reduce, Balanced и Translation Only, независимой регулировки громкости оригинала и перевода, Smart Ducking, фиксированного приглушения, связывания уровней и Audio Booster. Реализация ещё не завершена — не считайте эти элементы доступными в текущей сборке.
+- **Расширенный микшер озвучки.** Доступны пресеты Smart Mix, Fixed Reduce, Balanced и Translation Only, независимые уровни оригинала и перевода, Smart Ducking, фиксированное приглушение, связывание громкости и Audio Booster до 4x. Настройки сохраняются; изменения активного микширования не требуют повторного запроса перевода.
 
 ## Что представляет собой Stream Tube
 
@@ -74,7 +74,7 @@ Stream Tube — самостоятельное настольное прилож
 - **Оригинальный проект:** [Avaneesh-Inamdar/Stream-Tube-Desktop](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop)
 - **Наш форк:** [Cutieboy/Stream-Tube-Desktop](https://github.com/Cutieboy/Stream-Tube-Desktop)
 - **Ветка с Native VOT:** [feature/native-vot](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot)
-- **Изменения нашей ветки:** [сравнение feature/native-vot с upstream v1.0.1](https://github.com/Cutieboy/Stream-Tube-Desktop/compare/30182085588a60f6d9251c42491d7c6990a782ac...feature/native-vot)
+- **Изменения нашей ветки:** [сравнение feature/native-vot с upstream v1.0.2](https://github.com/Cutieboy/Stream-Tube-Desktop/compare/59fad98695499f17f79081d7250c6b6a15431f63...feature/native-vot)
 - **Релизы оригинального проекта:** [Releases upstream](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases). Они относятся к оригинальному репозиторию; этот форк не обещает собственные готовые бинарники, пока не опубликованы его отдельные релизы.
 
 ## Сборка из исходников
