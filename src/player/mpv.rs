@@ -998,3 +998,1558 @@ impl Mpv {
                                 kind: RP_SW_SIZE,
                                 data: size.as_mut_ptr() as *mut c_void,
                             },
+                            mpv_render_param {
+                                kind: RP_SW_FORMAT,
+                                data: fmt.as_ptr() as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: RP_SW_STRIDE,
+                                data: &mut stride_v as *mut usize as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: RP_SW_POINTER,
+                                data: buf.as_mut_ptr() as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: RP_BLOCK_FOR_TARGET_TIME,
+                                data: &mut no_block as *mut c_int as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: 0,
+                                data: std::ptr::null_mut(),
+                            },
+                        ];
+                        let t0 = std::time::Instant::now();
+                        let mut info = RenderFrameInfo::default();
+                        let param = mpv_render_param {
+                            kind: RP_NEXT_FRAME_INFO,
+                            data: (&mut info as *mut RenderFrameInfo).cast(),
+                        };
+                        let info_result = (f.rc_get_info)(rc_ptr.0, param);
+                        let rc = (f.rc_render)(rc_ptr.0, params.as_mut_ptr());
+                        crate::perf::add(
+                            &crate::perf::MPV_RENDER_US,
+                            t0.elapsed().as_micros() as u64,
+                        );
+                        crate::perf::add(&crate::perf::MPV_FRAMES, 1);
+                        if rc < 0 {
+                            continue;
+                        }
+                        // one pass: copy each pixel out with its padding byte set to opaque
+                        // (the buffer is 64-byte aligned, so reading it as u32 is fine)
+                        let src = std::slice::from_raw_parts(buf.as_ptr() as *const u32, bytes / 4);
+                        let opaque = u32::from_ne_bytes([0, 0, 0, 0xFF]);
+                        // a frame the UI never picked up gives its buffer back; otherwise a
+                        // fresh one, written once (not zeroed first: ~8 MB a frame at 1080p)
+                        let mut data = r
+                            .frame
+                            .lock()
+                            .take()
+                            .map(|f| f.data)
+                            .filter(|d| d.capacity() >= bytes)
+                            .unwrap_or_default();
+                        data.clear();
+                        data.reserve_exact(bytes);
+                        for (d, s) in data.spare_capacity_mut()[..bytes]
+                            .chunks_exact_mut(4)
+                            .zip(src)
+                        {
+                            for (o, b) in d.iter_mut().zip((s | opaque).to_ne_bytes()) {
+                                o.write(b);
+                            }
+                        }
+                        // SAFETY: the loop above wrote all `bytes` bytes (bytes is w*h*4, src has w*h pixels)
+                        data.set_len(bytes);
+                        // Resizing the window and redrawing subtitles can both
+                        // repaint the last picture while the decoder is stuck.
+                        let new_picture = if info_result >= 0 {
+                            info.flags & (FRAME_PRESENT | FRAME_REDRAW | FRAME_REPEAT)
+                                == FRAME_PRESENT
+                        } else {
+                            flags & RENDER_UPDATE_FRAME != 0
+                        };
+                        let picture_serial = if new_picture {
+                            r.presented_frames.fetch_add(1, Ordering::Relaxed) + 1
+                        } else {
+                            r.presented_frames.load(Ordering::Relaxed)
+                        };
+                        *r.frame.lock() = Some(VideoFrame {
+                            width: w,
+                            height: h,
+                            data,
+                            picture_serial,
+                        });
+                        frame_cb(MpvEvent::Frame);
+                    }
+                    (f.rc_free)(rc_ptr.0);
+                })?;
+            mpv.threads.lock().extend([t1, t2]);
+            Ok(mpv)
+        }
+    }
+
+    /// Sets the size frames are rendered at (physical pixels).
+    pub fn set_render_size(&self, w: u32, h: u32) {
+        let mut t = self.render.target.lock();
+        let (w, h) = (w.clamp(16, 3840), h.clamp(16, 2160));
+        if *t != (w, h) {
+            *t = (w, h);
+            drop(t);
+            self.redraw();
+        }
+    }
+
+    /// Forces a re-render of the current frame (e.g. after resize while paused).
+    pub fn redraw(&self) {
+        self.render.force.store(true, Ordering::Relaxed);
+        let mut w = self.render.wake.lock();
+        *w = true;
+        self.render.cv.notify_one();
+    }
+
+    pub fn presented_frames(&self) -> u64 {
+        self.render.presented_frames.load(Ordering::Relaxed)
+    }
+
+    pub fn take_frame(&self) -> Option<VideoFrame> {
+        self.render.frame.lock().take()
+    }
+
+    /// Returns a snapshot of the most recently observed mpv track-list.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn tracks(&self) -> Vec<MpvTrack> {
+        self.tracks.lock().clone()
+    }
+
+    /// True after mpv has delivered the first observed track-list snapshot.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn tracks_ready(&self) -> bool {
+        self.tracks_ready.load(Ordering::Acquire)
+    }
+
+    /// Runs an mpv command asynchronously and resolves only when libmpv emits
+    /// the matching command-reply event. Await this receiver off the GPUI thread.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn command_with_reply(
+        &self,
+        args: &[&str],
+    ) -> Result<futures::channel::oneshot::Receiver<MpvCommandReply>> {
+        if args.is_empty() {
+            return Err(anyhow!("mpv command cannot be empty"));
+        }
+        let cs: Vec<CString> = args
+            .iter()
+            .map(|arg| CString::new(*arg))
+            .collect::<std::result::Result<_, _>>()?;
+        let mut ptrs: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+
+        let (_, f) = lib()?;
+        let id = self
+            .next_command_id
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                current.checked_add(1)
+            })
+            .map_err(|_| anyhow!("mpv command reply ID space exhausted"))?;
+        if id < COMMAND_REPLY_BASE {
+            return Err(anyhow!("mpv command reply ID space exhausted"));
+        }
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        self.pending_commands.lock().insert(id, sender);
+
+        let rc = unsafe { (f.command_async)(self.h.0, id, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            self.pending_commands.lock().remove(&id);
+            return Err(anyhow!("mpv command {:?}: {}", args.first(), err_str(rc)));
+        }
+        Ok(receiver)
+    }
+
+    /// Adds an HTTPS external audio track and returns its asynchronous reply.
+    /// Call only after the current video's Yandex translation has completed and
+    /// the returned HTTPS audio URL has passed validation.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn add_external_audio_track(
+        &self,
+        url: &str,
+        title: &str,
+        language: &str,
+    ) -> Result<futures::channel::oneshot::Receiver<MpvCommandReply>> {
+        validate_external_audio_url(url)?;
+        // Keep the original track selected. The translation mix references the
+        // external track by ID; selecting it here would leave mpv on the removed
+        // track when the mix is later cleared.
+        self.command_with_reply(&["audio-add", url, "auto", title, language])
+    }
+
+    /// Blocking helper: waits for audio-add acknowledgement and then for the
+    /// matching new audio track to appear in track-list. Call only on a
+    /// background/blocking executor, never on the GPUI thread.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn add_external_audio_track_and_wait(
+        &self,
+        url: &str,
+        title: &str,
+        language: &str,
+        timeout: std::time::Duration,
+    ) -> Result<MpvTrack> {
+        let started = std::time::Instant::now();
+        while !self.tracks_ready() {
+            if started.elapsed() >= timeout {
+                return Err(anyhow!("timed out waiting for the initial mpv track-list"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let existing_ids: std::collections::HashSet<i64> =
+            self.tracks().into_iter().map(|track| track.id).collect();
+        let mut reply = self.add_external_audio_track(url, title, language)?;
+
+        loop {
+            match reply.try_recv() {
+                Ok(Some(Ok(()))) => break,
+                Ok(Some(Err(error))) => return Err(anyhow!("mpv audio-add failed: {error}")),
+                Ok(None) => {}
+                Err(_) => return Err(anyhow!("mpv audio-add reply channel was cancelled")),
+            }
+            if started.elapsed() >= timeout {
+                return Err(anyhow!("timed out waiting for mpv audio-add reply"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        loop {
+            let current_tracks = self.tracks();
+            if let Some(track) = find_added_audio_track(&current_tracks, &existing_ids) {
+                return Ok(track);
+            }
+            if started.elapsed() >= timeout {
+                return Err(anyhow!(
+                    "mpv acknowledged audio-add but track-list did not update"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Applies a two-track mix using mpv's track IDs and the requested gains.
+    /// Await the reply off-thread; never wait for it on the GPUI event thread.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn set_translation_mix_graph(
+        &self,
+        original_audio_id: i64,
+        translated_audio_id: i64,
+        config: &TranslationMixConfig,
+    ) -> Result<futures::channel::oneshot::Receiver<MpvCommandReply>> {
+        let graph = build_translation_mix_graph(original_audio_id, translated_audio_id, config)?;
+        self.command_with_reply(&["set", "lavfi-complex", &graph])
+    }
+
+    /// Queues a mix graph replacement without waiting for mpv's command reply.
+    /// Suitable for frequent slider previews on the GPUI event thread.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn apply_translation_mix_graph(
+        &self,
+        original_audio_id: i64,
+        translated_audio_id: i64,
+        config: &TranslationMixConfig,
+    ) -> Result<()> {
+        let graph = build_translation_mix_graph(original_audio_id, translated_audio_id, config)?;
+        self.command(&["set", "lavfi-complex", &graph])
+    }
+
+    /// Removes the complex graph and returns to mpv's normal track selection.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn clear_translation_mix_graph(
+        &self,
+    ) -> Result<futures::channel::oneshot::Receiver<MpvCommandReply>> {
+        self.command_with_reply(&["set", "lavfi-complex", ""])
+    }
+
+    /// Applies the translation mix and waits for mpv to acknowledge it.
+    /// Call only from a background/blocking executor.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn set_translation_mix_graph_blocking(
+        &self,
+        original_audio_id: i64,
+        translated_audio_id: i64,
+        config: &TranslationMixConfig,
+        timeout: std::time::Duration,
+    ) -> Result<()> {
+        let reply =
+            self.set_translation_mix_graph(original_audio_id, translated_audio_id, config)?;
+        wait_command_reply_blocking(reply, timeout, "set translation audio mix")
+    }
+
+    /// Blocking cleanup for stop/reload/cancel paths. It attempts to clear the
+    /// complex graph before removing the translated track, even if graph reset
+    /// reports an error. Call only on a background/blocking executor.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn cleanup_translation_audio_blocking(
+        &self,
+        track_id: i64,
+        timeout: std::time::Duration,
+    ) -> Result<()> {
+        let started = std::time::Instant::now();
+        let clear_result = self
+            .clear_translation_mix_graph()
+            .and_then(|reply| wait_command_reply_blocking(reply, timeout, "clear lavfi-complex"));
+
+        let remaining = timeout.saturating_sub(started.elapsed());
+        let remove_result = self.remove_audio_track(track_id).and_then(|reply| {
+            wait_command_reply_blocking(reply, remaining, "remove translated audio track")
+        });
+
+        match (clear_result, remove_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(clear), Ok(())) => Err(anyhow!("track removed, but graph reset failed: {clear}")),
+            (Ok(()), Err(remove)) => {
+                Err(anyhow!("graph reset, but track removal failed: {remove}"))
+            }
+            (Err(clear), Err(remove)) => Err(anyhow!(
+                "graph reset failed: {clear}; track removal also failed: {remove}"
+            )),
+        }
+    }
+
+    /// Selects an existing audio track by its mpv track ID.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn select_audio_track(
+        &self,
+        track_id: i64,
+    ) -> Result<futures::channel::oneshot::Receiver<MpvCommandReply>> {
+        if track_id < 0 {
+            return Err(anyhow!("invalid mpv audio track ID"));
+        }
+        self.command_with_reply(&["set", "aid", &track_id.to_string()])
+    }
+
+    /// Selects an existing audio track and waits for mpv to acknowledge it.
+    /// Call only from a background/blocking executor.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn select_audio_track_blocking(
+        &self,
+        track_id: i64,
+        timeout: std::time::Duration,
+    ) -> Result<()> {
+        let reply = self.select_audio_track(track_id)?;
+        wait_command_reply_blocking(reply, timeout, "restore original audio track")
+    }
+
+    /// Removes an external audio track by ID from the current track-list.
+    #[cfg(any(test, feature = "native-vot"))]
+    pub fn remove_audio_track(
+        &self,
+        track_id: i64,
+    ) -> Result<futures::channel::oneshot::Receiver<MpvCommandReply>> {
+        if track_id < 0 {
+            return Err(anyhow!("invalid mpv audio track ID"));
+        }
+        self.command_with_reply(&["audio-remove", &track_id.to_string()])
+    }
+
+    pub fn command(&self, args: &[&str]) -> Result<()> {
+        let (_, f) = lib()?;
+        let cs: Vec<CString> = args
+            .iter()
+            .map(|a| CString::new(*a).unwrap_or_default())
+            .collect();
+        let mut ptrs: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        let rc = unsafe { (f.command_async)(self.h.0, 0, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            Err(anyhow!("mpv command {:?}: {}", args.first(), err_str(rc)))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn command_sync(&self, args: &[&str]) -> Result<()> {
+        let (_, f) = lib()?;
+        let cs: Vec<CString> = args
+            .iter()
+            .map(|a| CString::new(*a).unwrap_or_default())
+            .collect();
+        let mut ptrs: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        let rc = unsafe { (f.command)(self.h.0, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            Err(anyhow!("mpv command {:?}: {}", args.first(), err_str(rc)))
+        } else {
+            Ok(())
+        }
+    }
+
+    // async, like `command`: setting properties from the UI never waits on mpv's
+    // dispatch lock while the core thread is opening or tearing down a stream
+    pub fn set(&self, name: &str, value: &str) {
+        if let Ok((_, f)) = lib() {
+            let n = CString::new(name).unwrap_or_default();
+            let v = CString::new(value).unwrap_or_default();
+            let mut p: *const c_char = v.as_ptr();
+            unsafe {
+                (f.set_property_async)(
+                    self.h.0,
+                    0,
+                    n.as_ptr(),
+                    MPV_FORMAT_STRING,
+                    &mut p as *mut *const c_char as *mut c_void,
+                );
+            }
+        }
+    }
+
+    pub fn set_f64(&self, name: &str, mut value: f64) {
+        if let Ok((_, f)) = lib() {
+            let n = CString::new(name).unwrap_or_default();
+            unsafe {
+                (f.set_property_async)(
+                    self.h.0,
+                    0,
+                    n.as_ptr(),
+                    MPV_FORMAT_DOUBLE,
+                    &mut value as *mut f64 as *mut c_void,
+                );
+            }
+        }
+    }
+
+    pub fn set_flag(&self, name: &str, value: bool) {
+        if let Ok((_, f)) = lib() {
+            let n = CString::new(name).unwrap_or_default();
+            let mut v: c_int = value as c_int;
+            unsafe {
+                (f.set_property_async)(
+                    self.h.0,
+                    0,
+                    n.as_ptr(),
+                    MPV_FORMAT_FLAG,
+                    &mut v as *mut c_int as *mut c_void,
+                );
+            }
+        }
+    }
+
+    pub fn get_f64(&self, name: &str) -> Option<f64> {
+        let (_, f) = lib().ok()?;
+        let n = CString::new(name).ok()?;
+        let mut v: f64 = 0.0;
+        let t = std::time::Instant::now();
+        let rc = unsafe {
+            (f.get_property)(
+                self.h.0,
+                n.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                &mut v as *mut f64 as *mut c_void,
+            )
+        };
+        if crate::perf::on() && t.elapsed() > std::time::Duration::from_millis(30) {
+            eprintln!(
+                "[mpv] slow get {name}: {:?} on {:?}",
+                t.elapsed(),
+                std::thread::current().name()
+            );
+        }
+        (rc >= 0).then_some(v)
+    }
+
+    pub fn get_string(&self, name: &str) -> Option<String> {
+        let (_, f) = lib().ok()?;
+        let n = CString::new(name).ok()?;
+        let mut p: *mut c_char = std::ptr::null_mut();
+        let t = std::time::Instant::now();
+        let rc = unsafe {
+            (f.get_property)(
+                self.h.0,
+                n.as_ptr(),
+                MPV_FORMAT_STRING,
+                &mut p as *mut *mut c_char as *mut c_void,
+            )
+        };
+        if crate::perf::on() && t.elapsed() > std::time::Duration::from_millis(30) {
+            eprintln!(
+                "[mpv] slow get {name}: {:?} on {:?}",
+                t.elapsed(),
+                std::thread::current().name()
+            );
+        }
+        if rc < 0 || p.is_null() {
+            return None;
+        }
+        let s = unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() };
+        unsafe { (f.free)(p as *mut c_void) };
+        Some(s)
+    }
+}
+
+impl Drop for Mpv {
+    fn drop(&mut self) {
+        self.render.stop.store(true, Ordering::Relaxed);
+        {
+            let mut w = self.render.wake.lock();
+            *w = true;
+            self.render.cv.notify_all();
+        }
+        let threads: Vec<_> = self.threads.lock().drain(..).collect();
+        let mut it = threads.into_iter();
+        let ev = it.next();
+        // 1) join the render thread (it frees the render context)
+        for t in it {
+            let _ = t.join();
+        }
+        // 2) ask the core to quit; the event thread exits on SHUTDOWN
+        let _ = self.command_sync(&["quit"]);
+        if let Some(t) = ev {
+            let _ = t.join();
+        }
+        // 3) destroy once nobody is waiting on the handle
+        if let Ok((_, f)) = lib() {
+            unsafe {
+                (f.terminate_destroy)(self.h.0);
+            }
+        }
+    }
+}
+
+fn err_str(rc: c_int) -> String {
+    lib()
+        .ok()
+        .map(|(_, f)| unsafe {
+            CStr::from_ptr((f.error_string)(rc))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_else(|| rc.to_string())
+}
+
+#[cfg(test)]
+mod native_track_tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn parses_track_list_node_into_owned_track_values() {
+        let key_id = CString::new("id").unwrap();
+        let key_type = CString::new("type").unwrap();
+        let key_title = CString::new("title").unwrap();
+        let key_lang = CString::new("lang").unwrap();
+        let key_external = CString::new("external").unwrap();
+        let key_selected = CString::new("selected").unwrap();
+        let audio_type = CString::new("audio").unwrap();
+        let title = CString::new("Translated Russian").unwrap();
+        let language = CString::new("ru").unwrap();
+
+        let fields = [
+            Node {
+                value: NodeValue { integer: 7 },
+                format: MPV_FORMAT_INT64,
+            },
+            Node {
+                value: NodeValue {
+                    string: audio_type.as_ptr(),
+                },
+                format: MPV_FORMAT_STRING,
+            },
+            Node {
+                value: NodeValue {
+                    string: title.as_ptr(),
+                },
+                format: MPV_FORMAT_STRING,
+            },
+            Node {
+                value: NodeValue {
+                    string: language.as_ptr(),
+                },
+                format: MPV_FORMAT_STRING,
+            },
+            Node {
+                value: NodeValue { flag: 1 },
+                format: MPV_FORMAT_FLAG,
+            },
+            Node {
+                value: NodeValue { flag: 1 },
+                format: MPV_FORMAT_FLAG,
+            },
+        ];
+        let keys = [
+            key_id.as_ptr(),
+            key_type.as_ptr(),
+            key_title.as_ptr(),
+            key_lang.as_ptr(),
+            key_external.as_ptr(),
+            key_selected.as_ptr(),
+        ];
+        let map = NodeList {
+            num: fields.len() as c_int,
+            values: fields.as_ptr(),
+            keys: keys.as_ptr(),
+        };
+        let track_node = Node {
+            value: NodeValue { list: &map },
+            format: MPV_FORMAT_NODE_MAP,
+        };
+        let items = [track_node];
+        let list = NodeList {
+            num: items.len() as c_int,
+            values: items.as_ptr(),
+            keys: std::ptr::null(),
+        };
+        let root = Node {
+            value: NodeValue { list: &list },
+            format: MPV_FORMAT_NODE_ARRAY,
+        };
+
+        let parsed = unsafe { root.tracks() }.unwrap();
+        assert_eq!(
+            parsed,
+            vec![MpvTrack {
+                id: 7,
+                track_type: "audio".into(),
+                title: Some("Translated Russian".into()),
+                language: Some("ru".into()),
+                external: true,
+                selected: true,
+            }]
+        );
+        // The parser copies all borrowed libmpv event data.
+        drop(root);
+        assert_eq!(parsed[0].title.as_deref(), Some("Translated Russian"));
+    }
+
+    #[test]
+    fn track_list_parser_rejects_wrong_root_format() {
+        let node = Node {
+            value: NodeValue { integer: 0 },
+            format: MPV_FORMAT_INT64,
+        };
+        assert!(unsafe { node.tracks() }.is_none());
+    }
+
+    #[test]
+    fn command_reply_completes_only_the_matching_waiter() {
+        let pending: PendingCommands = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let (sender, mut receiver) = futures::channel::oneshot::channel();
+        pending.lock().insert(COMMAND_REPLY_BASE + 4, sender);
+
+        assert!(complete_command_reply(
+            &pending,
+            COMMAND_REPLY_BASE + 4,
+            Ok(())
+        ));
+        assert_eq!(receiver.try_recv().unwrap(), Some(Ok(())));
+        assert!(!complete_command_reply(
+            &pending,
+            COMMAND_REPLY_BASE + 4,
+            Ok(())
+        ));
+        assert!(pending.lock().is_empty());
+    }
+
+    #[test]
+    fn command_reply_preserves_mpv_error_and_shutdown_fails_pending_waiters() {
+        let pending: PendingCommands = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let (sender_error, mut receiver_error) = futures::channel::oneshot::channel();
+        let (sender_shutdown, mut receiver_shutdown) = futures::channel::oneshot::channel();
+        pending.lock().insert(COMMAND_REPLY_BASE + 1, sender_error);
+        pending
+            .lock()
+            .insert(COMMAND_REPLY_BASE + 2, sender_shutdown);
+
+        assert!(complete_command_reply(
+            &pending,
+            COMMAND_REPLY_BASE + 1,
+            Err("invalid audio track".into())
+        ));
+        assert_eq!(
+            receiver_error.try_recv().unwrap(),
+            Some(Err("invalid audio track".into()))
+        );
+
+        fail_pending_commands(&pending, "mpv shut down");
+        assert_eq!(
+            receiver_shutdown.try_recv().unwrap(),
+            Some(Err("mpv shut down".into()))
+        );
+        assert!(pending.lock().is_empty());
+    }
+
+    #[test]
+    fn translated_audio_url_must_be_plain_https() {
+        assert!(validate_external_audio_url("https://cdn.example.invalid/audio.mp3").is_ok());
+        assert!(validate_external_audio_url("http://cdn.example.invalid/audio.mp3").is_err());
+        assert!(
+            validate_external_audio_url("https://user:pass@cdn.example.invalid/audio.mp3").is_err()
+        );
+        assert!(validate_external_audio_url("https://cdn.example.invalid:8443/audio.mp3").is_err());
+        assert!(validate_external_audio_url("file:///tmp/audio.mp3").is_err());
+    }
+}
+
+#[cfg(test)]
+mod mix_graph_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_mix_uses_independent_gains_and_no_sidechain() {
+        let config = TranslationMixConfig {
+            original_gain: 0.35,
+            translated_gain: 2.4,
+            ducking_strength: None,
+        };
+        let graph = build_translation_mix_graph(3, 9, &config).unwrap();
+
+        assert_eq!(
+            graph,
+            "[aid3]volume=0.35[orig];[aid9]volume=2.4[voice];[orig][voice]amix=inputs=2:normalize=0[ao]"
+        );
+        assert!(!graph.contains("sidechaincompress"));
+    }
+
+    #[test]
+    fn smart_ducking_uses_rms_detector_and_configured_strength() {
+        let config = TranslationMixConfig {
+            original_gain: 0.25,
+            translated_gain: 1.2,
+            ducking_strength: Some(0.8),
+        };
+        let graph = build_translation_mix_graph(2, 11, &config).unwrap();
+
+        assert!(graph.contains("[aid2]volume=0.25[orig]"));
+        assert!(graph.contains("[aid11]volume=1.2,asplit=2[voice][side]"));
+        assert!(graph.contains(
+            "sidechaincompress=threshold=0.012:ratio=20:attack=110:release=600:detection=rms:mix=0.8"
+        ));
+        assert!(graph.ends_with("[ducked][voice]amix=inputs=2:normalize=0[ao]"));
+    }
+
+    #[test]
+    fn fixed_mix_accepts_zero_and_maximum_gains() {
+        let config = TranslationMixConfig {
+            original_gain: 0.0,
+            translated_gain: 4.0,
+            ducking_strength: None,
+        };
+        let graph = build_translation_mix_graph(1, 2, &config).unwrap();
+
+        assert!(graph.contains("[aid1]volume=0[orig]"));
+        assert!(graph.contains("[aid2]volume=4[voice]"));
+    }
+
+    #[test]
+    fn mix_graph_rejects_invalid_track_ids_gains_and_ducking_strength() {
+        let valid = TranslationMixConfig {
+            original_gain: 1.0,
+            translated_gain: 1.0,
+            ducking_strength: None,
+        };
+        assert!(build_translation_mix_graph(-1, 2, &valid).is_err());
+        assert!(build_translation_mix_graph(2, 2, &valid).is_err());
+
+        let invalid_gain = TranslationMixConfig {
+            original_gain: f64::NAN,
+            ..valid
+        };
+        assert!(build_translation_mix_graph(1, 2, &invalid_gain).is_err());
+
+        let excessive_gain = TranslationMixConfig {
+            translated_gain: 4.1,
+            ..valid
+        };
+        assert!(build_translation_mix_graph(1, 2, &excessive_gain).is_err());
+
+        for ducking_strength in [Some(f64::NAN), Some(-0.1), Some(1.1)] {
+            let invalid_ducking = TranslationMixConfig {
+                ducking_strength,
+                ..valid
+            };
+            assert!(build_translation_mix_graph(1, 2, &invalid_ducking).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod mpv_lifecycle_helpers_tests {
+    use super::*;
+
+    #[test]
+    fn newly_added_audio_track_selection_ignores_old_audio_and_new_video_tracks() {
+        let previous_ids = std::collections::HashSet::from([1, 2]);
+        let tracks = vec![
+            MpvTrack {
+                id: 1,
+                track_type: "audio".into(),
+                title: Some("Original".into()),
+                language: Some("en".into()),
+                external: false,
+                selected: true,
+            },
+            MpvTrack {
+                id: 5,
+                track_type: "video".into(),
+                title: Some("Cover image".into()),
+                language: None,
+                external: true,
+                selected: false,
+            },
+            MpvTrack {
+                id: 8,
+                track_type: "audio".into(),
+                title: Some("Translated Russian".into()),
+                language: Some("ru".into()),
+                external: true,
+                selected: true,
+            },
+        ];
+
+        let added = find_added_audio_track(&tracks, &previous_ids).unwrap();
+        assert_eq!(added.id, 8);
+        assert_eq!(added.track_type, "audio");
+        assert_eq!(added.title.as_deref(), Some("Translated Russian"));
+    }
+
+    #[test]
+    fn newly_added_audio_track_selection_returns_none_without_a_new_audio_id() {
+        let previous_ids = std::collections::HashSet::from([1]);
+        let tracks = vec![
+            MpvTrack {
+                id: 1,
+                track_type: "audio".into(),
+                title: Some("Original".into()),
+                language: None,
+                external: false,
+                selected: true,
+            },
+            MpvTrack {
+                id: 4,
+                track_type: "sub".into(),
+                title: Some("Russian subtitles".into()),
+                language: Some("ru".into()),
+                external: true,
+                selected: false,
+            },
+        ];
+        assert!(find_added_audio_track(&tracks, &previous_ids).is_none());
+    }
+
+    #[test]
+    fn blocking_command_reply_wait_handles_success_error_and_timeout() {
+        let (sender_ok, receiver_ok) = futures::channel::oneshot::channel();
+        sender_ok.send(Ok(())).unwrap();
+        assert!(
+            wait_command_reply_blocking(
+                receiver_ok,
+                std::time::Duration::from_millis(10),
+                "fixture command"
+            )
+            .is_ok()
+        );
+
+        let (sender_error, receiver_error) = futures::channel::oneshot::channel();
+        sender_error.send(Err("fixture failure".into())).unwrap();
+        assert!(
+            wait_command_reply_blocking(
+                receiver_error,
+                std::time::Duration::from_millis(10),
+                "fixture command"
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("fixture failure")
+        );
+
+        let (_sender_pending, receiver_pending) = futures::channel::oneshot::channel();
+        assert!(
+            wait_command_reply_blocking(
+                receiver_pending,
+                std::time::Duration::ZERO,
+                "fixture command"
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("timed out")
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod pinned_libmpv_runtime_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_pcm_wave(path: &std::path::Path, frequency_hz: f64) -> anyhow::Result<()> {
+        let sample_rate = 48_000u32;
+        let duration_secs = 20u32;
+        let samples = sample_rate * duration_secs;
+        let data_len = samples * 2;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+
+        for index in 0..samples {
+            let t = index as f64 / sample_rate as f64;
+            let sample = (t * frequency_hz * std::f64::consts::TAU).sin() * 5000.0;
+            bytes.extend_from_slice(&(sample as i16).to_le_bytes());
+        }
+
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    fn wait_for_audio_tracks(player: &Mpv, count: usize) -> anyhow::Result<Vec<MpvTrack>> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let tracks = player.tracks();
+            let audio: Vec<_> = tracks
+                .into_iter()
+                .filter(|track| track.track_type == "audio")
+                .collect();
+            if audio.len() >= count {
+                return Ok(audio);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err(anyhow!(
+            "timed out waiting for {count} audio tracks in libmpv track-list"
+        ))
+    }
+
+    /// Manual, network-free integration test using the exact libmpv build
+    /// pinned by .github/workflows/windows.yml. Requires the DLL in
+    /// third_party/mpv/libmpv-2.dll and a working system Vulkan loader.
+    #[test]
+    #[ignore = "manual runtime test: requires pinned libmpv DLL; local WAV files only"]
+    fn pinned_libmpv_loads_tracks_builds_mix_and_cleans_up() {
+        let root =
+            std::env::temp_dir().join(format!("streamtube-mpv-runtime-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let original = root.join("original.wav");
+        let translated = root.join("translated.wav");
+        write_pcm_wave(&original, 440.0).unwrap();
+        write_pcm_wave(&translated, 660.0).unwrap();
+
+        let options = [
+            ("vo", "libmpv"),
+            ("ao", "null"),
+            ("hwdec", "no"),
+            ("keep-open", "yes"),
+            ("idle", "yes"),
+            ("pause", "yes"),
+            ("ytdl", "no"),
+            ("terminal", "no"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("osc", "no"),
+            ("cache", "no"),
+            ("audio-display", "no"),
+            ("audio-client-name", "Stream Tube VOT Runtime Test"),
+        ];
+
+        let player = Mpv::new(&options, |_| {}).expect("pinned libmpv must initialise");
+        let result = (|| -> anyhow::Result<()> {
+            let tracks_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !player.tracks_ready() && std::time::Instant::now() < tracks_deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(
+                player.tracks_ready(),
+                "mpv did not send the initial track-list"
+            );
+
+            let original_arg = original.to_string_lossy().into_owned();
+            let load_reply = player.command_with_reply(&["loadfile", &original_arg, "replace"])?;
+            wait_command_reply_blocking(
+                load_reply,
+                std::time::Duration::from_secs(10),
+                "load original fixture",
+            )?;
+
+            let initial_tracks = wait_for_audio_tracks(&player, 1)?;
+            let original_track = initial_tracks
+                .iter()
+                .find(|track| !track.external)
+                .cloned()
+                .ok_or_else(|| anyhow!("original audio track not identified"))?;
+
+            let translated_arg = translated.to_string_lossy().into_owned();
+            let add_reply = player.command_with_reply(&[
+                "audio-add",
+                &translated_arg,
+                "auto",
+                "Native VOT local fixture",
+                "ru",
+            ])?;
+            wait_command_reply_blocking(
+                add_reply,
+                std::time::Duration::from_secs(10),
+                "audio-add local translated fixture",
+            )?;
+
+            let all_tracks = wait_for_audio_tracks(&player, 2)?;
+            assert!(
+                all_tracks
+                    .iter()
+                    .any(|track| track.id == original_track.id && track.selected),
+                "adding translation must keep the original audio selected"
+            );
+            let translated_track = all_tracks
+                .iter()
+                .find(|track| track.external && track.id != original_track.id)
+                .cloned()
+                .ok_or_else(|| anyhow!("new external audio track ID not identified"))?;
+
+            let mix_config = TranslationMixConfig {
+                original_gain: 0.25,
+                translated_gain: 1.0,
+                ducking_strength: Some(0.8),
+            };
+            let graph_reply = player.set_translation_mix_graph(
+                original_track.id,
+                translated_track.id,
+                &mix_config,
+            )?;
+            wait_command_reply_blocking(
+                graph_reply,
+                std::time::Duration::from_secs(10),
+                "activate lavfi-complex sidechain mix",
+            )?;
+
+            player.cleanup_translation_audio_blocking(
+                translated_track.id,
+                std::time::Duration::from_secs(10),
+            )?;
+            let after_cleanup = wait_for_audio_tracks(&player, 1)?;
+            assert!(
+                after_cleanup
+                    .iter()
+                    .any(|track| track.id == original_track.id)
+            );
+            assert!(
+                !after_cleanup
+                    .iter()
+                    .any(|track| track.id == original_track.id && track.selected),
+                "mpv must not be assumed to restore the original aid after graph/track removal"
+            );
+            player.select_audio_track_blocking(
+                original_track.id,
+                std::time::Duration::from_secs(10),
+            )?;
+            let remaining = wait_for_audio_tracks(&player, 1)?;
+            assert!(remaining.iter().any(|track| track.id == original_track.id));
+            assert!(
+                remaining
+                    .iter()
+                    .any(|track| track.id == original_track.id && track.selected),
+                "original audio must remain selected after translation cleanup"
+            );
+            assert!(
+                !remaining
+                    .iter()
+                    .any(|track| track.id == translated_track.id)
+            );
+            Ok(())
+        })();
+
+        drop(player);
+        let _ = std::fs::remove_dir_all(&root);
+        result.unwrap();
+    }
+
+    /// Manual Windows audio-output test. Forces WASAPI and hard-mutes mpv
+    /// before playback; uses only a generated local WAV and never emits sound.
+    #[test]
+    #[ignore = "manual runtime test: requires a Windows WASAPI output device; muted local WAV only"]
+    fn pinned_libmpv_opens_wasapi_output_muted() {
+        let root =
+            std::env::temp_dir().join(format!("streamtube-mpv-wasapi-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let fixture = root.join("wasapi-muted.wav");
+        write_pcm_wave(&fixture, 440.0).unwrap();
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let options = [
+            ("vo", "libmpv"),
+            ("ao", "wasapi"),
+            ("hwdec", "no"),
+            ("keep-open", "yes"),
+            ("idle", "yes"),
+            ("pause", "yes"),
+            ("mute", "yes"),
+            ("volume", "0"),
+            ("ytdl", "no"),
+            ("terminal", "no"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("osc", "no"),
+            ("cache", "no"),
+            ("audio-display", "no"),
+            ("audio-client-name", "Stream Tube muted WASAPI test"),
+        ];
+
+        let player = Mpv::new(&options, move |event| {
+            let _ = event_tx.send(event);
+        })
+        .expect("pinned libmpv must initialise with forced WASAPI");
+
+        let result = (|| -> anyhow::Result<()> {
+            let tracks_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !player.tracks_ready() && std::time::Instant::now() < tracks_deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(
+                player.tracks_ready(),
+                "mpv did not send the initial track-list"
+            );
+
+            let fixture_arg = fixture.to_string_lossy().into_owned();
+            let load_reply = player.command_with_reply(&["loadfile", &fixture_arg, "replace"])?;
+            wait_command_reply_blocking(
+                load_reply,
+                std::time::Duration::from_secs(10),
+                "load muted WASAPI fixture",
+            )?;
+
+            let play_reply = player.command_with_reply(&["set", "pause", "no"])?;
+            wait_command_reply_blocking(
+                play_reply,
+                std::time::Duration::from_secs(10),
+                "start muted WASAPI playback",
+            )?;
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            let mut playback_restarted = false;
+            let mut time_advanced = false;
+            while std::time::Instant::now() < deadline {
+                match event_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(MpvEvent::PlaybackRestart) => playback_restarted = true,
+                    Ok(MpvEvent::Prop("time-pos", PropValue::Double(position)))
+                        if position > 0.05 =>
+                    {
+                        time_advanced = true;
+                    }
+                    Ok(MpvEvent::EndFile {
+                        error: Some(error), ..
+                    }) => {
+                        return Err(anyhow!("muted WASAPI playback ended with error: {error}"));
+                    }
+                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(anyhow!("libmpv event channel disconnected"));
+                    }
+                }
+                if playback_restarted && time_advanced {
+                    break;
+                }
+            }
+
+            assert!(
+                playback_restarted,
+                "libmpv did not report PlaybackRestart with forced WASAPI"
+            );
+            assert!(
+                time_advanced,
+                "playback time-pos did not advance with forced WASAPI"
+            );
+            Ok(())
+        })();
+
+        drop(player);
+        let _ = std::fs::remove_dir_all(&root);
+        result.unwrap();
+    }
+
+    /// Manual low-volume audible WASAPI test for core playback lifecycle.
+    /// Uses only a locally generated sine-wave WAV; mpv's own volume is capped at 5%.
+    #[test]
+    #[ignore = "manual runtime test: audible low-volume WASAPI output; local WAV only"]
+    fn pinned_libmpv_wasapi_audible_playback_lifecycle() {
+        let root = std::env::temp_dir().join(format!(
+            "streamtube-mpv-wasapi-audible-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let fixture = root.join("audible-low-volume.wav");
+        write_pcm_wave(&fixture, 440.0).unwrap();
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let options = [
+            ("vo", "libmpv"),
+            ("ao", "wasapi"),
+            ("hwdec", "no"),
+            ("keep-open", "yes"),
+            ("idle", "yes"),
+            ("pause", "yes"),
+            ("mute", "no"),
+            ("volume", "5"),
+            ("ytdl", "no"),
+            ("terminal", "no"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("osc", "no"),
+            ("cache", "no"),
+            ("audio-display", "no"),
+            (
+                "audio-client-name",
+                "Stream Tube low-volume WASAPI lifecycle test",
+            ),
+        ];
+
+        let player = Mpv::new(&options, move |event| {
+            let _ = event_tx.send(event);
+        })
+        .expect("pinned libmpv must initialise with WASAPI");
+
+        let result = (|| -> anyhow::Result<()> {
+            let tracks_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !player.tracks_ready() && std::time::Instant::now() < tracks_deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(
+                player.tracks_ready(),
+                "mpv did not send the initial track-list"
+            );
+
+            let fixture_arg = fixture.to_string_lossy().into_owned();
+            let load = player.command_with_reply(&["loadfile", &fixture_arg, "replace"])?;
+            wait_command_reply_blocking(
+                load,
+                std::time::Duration::from_secs(10),
+                "load audible fixture",
+            )?;
+            let play = player.command_with_reply(&["set", "pause", "no"])?;
+            wait_command_reply_blocking(
+                play,
+                std::time::Duration::from_secs(10),
+                "start low-volume playback",
+            )?;
+
+            let first_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut restarted = false;
+            let mut initial_position = 0.0_f64;
+            while std::time::Instant::now() < first_deadline {
+                match event_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(MpvEvent::PlaybackRestart) => restarted = true,
+                    Ok(MpvEvent::Prop("time-pos", PropValue::Double(position))) => {
+                        initial_position = initial_position.max(position);
+                    }
+                    Ok(MpvEvent::EndFile {
+                        error: Some(error), ..
+                    }) => {
+                        return Err(anyhow!("WASAPI playback error: {error}"));
+                    }
+                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(anyhow!("libmpv event channel disconnected"));
+                    }
+                }
+                if restarted && initial_position > 0.10 {
+                    break;
+                }
+            }
+            assert!(restarted, "WASAPI did not report PlaybackRestart");
+            assert!(
+                initial_position > 0.10,
+                "WASAPI playback clock did not advance"
+            );
+
+            let pause = player.command_with_reply(&["set", "pause", "yes"])?;
+            wait_command_reply_blocking(
+                pause,
+                std::time::Duration::from_secs(5),
+                "pause playback",
+            )?;
+            let seek = player.command_with_reply(&["seek", "2", "absolute+exact"])?;
+            wait_command_reply_blocking(
+                seek,
+                std::time::Duration::from_secs(5),
+                "seek while paused",
+            )?;
+            let speed = player.command_with_reply(&["set", "speed", "1.25"])?;
+            wait_command_reply_blocking(
+                speed,
+                std::time::Duration::from_secs(5),
+                "set playback speed",
+            )?;
+
+            let seek_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut reached_seek = false;
+            let mut speed_confirmed = false;
+            while std::time::Instant::now() < seek_deadline {
+                match event_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(MpvEvent::Prop("time-pos", PropValue::Double(position)))
+                        if (1.90..=2.20).contains(&position) =>
+                    {
+                        reached_seek = true
+                    }
+                    Ok(MpvEvent::Prop("speed", PropValue::Double(value)))
+                        if (value - 1.25).abs() < 0.01 =>
+                    {
+                        speed_confirmed = true
+                    }
+                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(anyhow!("libmpv event channel disconnected"));
+                    }
+                }
+                if reached_seek && speed_confirmed {
+                    break;
+                }
+            }
+            assert!(reached_seek, "seek did not land near 2.0 seconds");
+            assert!(speed_confirmed, "mpv did not report playback speed 1.25");
+
+            let resume = player.command_with_reply(&["set", "pause", "no"])?;
+            wait_command_reply_blocking(
+                resume,
+                std::time::Duration::from_secs(5),
+                "resume playback",
+            )?;
+            let resume_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut resumed_progress = false;
+            while std::time::Instant::now() < resume_deadline {
+                match event_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(MpvEvent::Prop("time-pos", PropValue::Double(position)))
+                        if position > 2.20 =>
+                    {
+                        resumed_progress = true
+                    }
+                    Ok(MpvEvent::EndFile {
+                        error: Some(error), ..
+                    }) => {
+                        return Err(anyhow!("WASAPI playback failed after resume: {error}"));
+                    }
+                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(anyhow!("libmpv event channel disconnected"));
+                    }
+                }
+                if resumed_progress {
+                    break;
+                }
+            }
+            assert!(
+                resumed_progress,
+                "playback clock did not advance after resume"
+            );
+
+            let stop = player.command_with_reply(&["stop"])?;
+            wait_command_reply_blocking(stop, std::time::Duration::from_secs(5), "stop playback")?;
+
+            let reload = player.command_with_reply(&["loadfile", &fixture_arg, "replace"])?;
+            wait_command_reply_blocking(
+                reload,
+                std::time::Duration::from_secs(5),
+                "reload local WAV after stop",
+            )?;
+            let reload_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut file_reloaded = false;
+            while std::time::Instant::now() < reload_deadline {
+                match event_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(MpvEvent::FileLoaded) => {
+                        file_reloaded = true;
+                        break;
+                    }
+                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(anyhow!("libmpv event channel disconnected"));
+                    }
+                }
+            }
+            assert!(file_reloaded, "libmpv did not emit FileLoaded after reload");
+            let final_stop = player.command_with_reply(&["stop"])?;
+            wait_command_reply_blocking(
+                final_stop,
+                std::time::Duration::from_secs(5),
+                "stop reloaded fixture",
+            )?;
+            Ok(())
+        })();
+
+        drop(player);
+        let _ = std::fs::remove_dir_all(&root);
+        result.unwrap();
+    }
+
+    /// Manual offline A/V decode and sync telemetry test. Requires ffmpeg.exe in PATH.
+    #[test]
+    #[ignore = "manual runtime test: generates a synthetic local MP4 and inspects libmpv avsync"]
+    fn pinned_libmpv_decodes_av_and_reports_sync() {
+        use std::process::Command;
+
+        let root =
+            std::env::temp_dir().join(format!("streamtube-mpv-avsync-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let fixture = root.join("synthetic-av.mp4");
+        let ffmpeg = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=640x360:rate=30:duration=8",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=8",
+                "-c:v",
+                "mpeg4",
+                "-q:v",
+                "5",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-shortest",
+            ])
+            .arg(&fixture)
+            .output()
+            .expect("ffmpeg.exe must be available for this manual test");
+        assert!(
+            ffmpeg.status.success(),
+            "ffmpeg failed to generate local synthetic A/V fixture: {}",
+            String::from_utf8_lossy(&ffmpeg.stderr)
+        );
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let options = [
+            ("vo", "libmpv"),
+            ("ao", "wasapi"),
+            ("hwdec", "no"),
+            ("keep-open", "yes"),
+            ("idle", "yes"),
+            ("pause", "yes"),
+            ("mute", "yes"),
+            ("volume", "0"),
+            ("ytdl", "no"),
+            ("terminal", "no"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("osc", "no"),
+            ("cache", "no"),
+            ("audio-display", "no"),
+            (
+                "audio-client-name",
+                "Stream Tube muted WASAPI synthetic A/V sync test",
+            ),
+        ];
+
+        let player = Mpv::new(&options, move |event| {
+            let _ = event_tx.send(event);
+        })
+        .expect("pinned libmpv must initialise for synthetic A/V test");
+
+        let result = (|| -> anyhow::Result<()> {
+            let tracks_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !player.tracks_ready() && std::time::Instant::now() < tracks_deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(player.tracks_ready(), "mpv did not send initial track-list");
+
+            let fixture_arg = fixture.to_string_lossy().into_owned();
+            let load = player.command_with_reply(&["loadfile", &fixture_arg, "replace"])?;
+            wait_command_reply_blocking(
+                load,
+                std::time::Duration::from_secs(10),
+                "load synthetic A/V fixture",
+            )?;
+            let play = player.command_with_reply(&["set", "pause", "no"])?;
+            wait_command_reply_blocking(
+                play,
+                std::time::Duration::from_secs(10),
+                "start synthetic A/V playback",
+            )?;
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+            let mut playback_restarted = false;
+            let mut position = 0.0_f64;
+            let mut video_width = 0.0_f64;
+            let mut video_height = 0.0_f64;
+            let mut avsync_samples = Vec::new();
+            while std::time::Instant::now() < deadline {
+                match event_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(MpvEvent::PlaybackRestart) => playback_restarted = true,
+                    Ok(MpvEvent::Prop("time-pos", PropValue::Double(value))) => {
+                        position = position.max(value);
+                    }
+                    Ok(MpvEvent::Prop("dwidth", PropValue::Double(value))) => video_width = value,
+                    Ok(MpvEvent::Prop("dheight", PropValue::Double(value))) => video_height = value,
+                    Ok(MpvEvent::Prop("avsync", PropValue::Double(value))) if value.is_finite() => {
+                        avsync_samples.push(value);
+                    }
+                    Ok(MpvEvent::EndFile {
+                        error: Some(error), ..
+                    }) => {
+                        return Err(anyhow!("synthetic A/V playback failed: {error}"));
+                    }
+                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(anyhow!("libmpv event channel disconnected"));
+                    }
+                }
+                if playback_restarted
+                    && position > 1.0
+                    && video_width >= 640.0
+                    && video_height >= 360.0
+                    && !avsync_samples.is_empty()
+                {
+                    break;
+                }
+            }
+
+            assert!(
+                playback_restarted,
+                "libmpv did not restart synthetic A/V playback"
+            );
+            assert!(
+                position > 1.0,
+                "synthetic A/V playback clock did not advance past 1 s"
+            );
+            assert!(
+                video_width >= 640.0 && video_height >= 360.0,
+                "video stream dimensions were not observed"
+            );
+            assert!(
+                !avsync_samples.is_empty(),
+                "libmpv did not publish the avsync property"
+            );
+            let max_abs_avsync = avsync_samples
+                .iter()
+                .map(|value| value.abs())
+                .fold(0.0_f64, f64::max);
+            println!(
+                "Synthetic A/V: t={position:.3}s, video={video_width:.0}x{video_height:.0}, samples={}, max_abs_avsync={max_abs_avsync:.4}s",
+                avsync_samples.len()
+            );
+            assert!(
+                max_abs_avsync < 0.150,
+                "synthetic A/V sync drift exceeded 150 ms: max abs avsync={max_abs_avsync:.4}s, samples={avsync_samples:?}"
+            );
+
+            let stop = player.command_with_reply(&["stop"])?;
+            wait_command_reply_blocking(
+                stop,
+                std::time::Duration::from_secs(5),
+                "stop synthetic A/V playback",
+            )?;
+            Ok(())
+        })();
+
+        drop(player);
+        let _ = std::fs::remove_dir_all(&root);
+        result.unwrap();
+    }
+}
