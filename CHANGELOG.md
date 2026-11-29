@@ -7,7 +7,7 @@
 - Clear transient mixer preview on terminal VOT job failure; added regression coverage.
 - Locale parity: 10 JSON files x 936 keys, identical key sets.
 - Validation: serial suite 172 passed / 0 failed / 38 ignored; no-default-features check passed; pinned libmpv graph/track/cleanup runtime test passed. A parallel-only localhost range-prefetch test reset was isolated and passed on retry.
-- Release build PASS: 43,497,984-byte EXE, SHA-256 `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`; isolated GUI startup smoke test PASS. Synthetic sidechain test PASS: -8.14 dB original attenuation during voice bursts and full recovery in silence. Installed app replacement and real listening check remain pending.
+- Release build PASS: 43,497,984-byte EXE, SHA-256 `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`; isolated GUI startup smoke test PASS. Synthetic sidechain test PASS: -8.14 dB original attenuation during voice bursts and full recovery in silence. Installed EXE replaced after full backup; post-install isolated startup smoke test passed. Real listening and manual VOT/mixer validation remain with the user.
 
 ## 2026-11-26 — Workspace bootstrap and VOT feasibility research
 

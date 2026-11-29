@@ -10,8 +10,10 @@
 - Pinned libmpv DLL совпадает с ожидаемым SHA-256 `88504EE5560942A955405E99DFB5971368E4CF851321F36565BF2A667271DB1B`; runtime test `pinned_libmpv_loads_tracks_builds_mix_and_cleans_up` PASS.
 - Release build PASS: `D:\Develop\Stream-Tube-Desktop-integration\target\release\streamtube.exe`, 43,497,984 bytes, SHA-256 `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`, timestamp 2026-11-29 10:59:53. Isolated GUI smoke test launched the release EXE with the pinned `libmpv-2.dll` and `vulkan-1.dll`, remained alive for 8 seconds, and used a temporary `STREAMTUBE_DATA_DIR`; no user profile data was touched.
 - Synthetic sidechain test PASS: local 220 Hz original + 880 Hz translation bursts (1-2, 4-5, 7-8 s), same graph parameters as `build_translation_mix_graph`. Original RMS fell from 0.04418 to 0.01732 during bursts (-8.14 dB), remained unchanged in silence and recovered to baseline after release. No network/user media.
-- GitHub fork branch `feature/native-vot` now points to `06dcc22a344e8cdacd34e3cd6f62eb1272c6ce67`; upstream `main` `59fad98695499f17f79081d7250c6b6a15431f63` is integrated (compare: 13 commits ahead, 0 behind). No writes to upstream.
-- Remaining: real listening check in the app; then full backup and replacement of `D:\Programs\Stream Tube\streamtube.exe`. Installed directory remains unchanged so far.
+- GitHub fork branch `feature/native-vot` now points to `6456eccf97f1a053348a55f13a319fcee6b5a6a4`; upstream `main` `59fad98695499f17f79081d7250c6b6a15431f63` is integrated (compare: 13 commits ahead, 0 behind). No writes to upstream.
+- Installation completed: replaced only `D:\Programs\Stream Tube\streamtube.exe` after full backup to `D:\Programs\_Backups\Stream Tube_2026-11-29_1105`. Old EXE: 41,865,728 bytes, SHA-256 `9034049CA5D11D82D947BE35D50F10279BF847603801574860440D5F447106BE`. New EXE: 43,497,984 bytes, SHA-256 `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`. Existing pinned `libmpv-2.dll` and Vulkan runtime were preserved; DLL SHA-256 `88504EE5560942A955405E99DFB5971368E4CF851321F36565BF2A667271DB1B`.
+- Post-install smoke test: application at the installed path remained running for 8 seconds with isolated `STREAMTUBE_DATA_DIR`, created only a temporary DB, then was closed. No user profile data was modified. Full install and backup hashes were rechecked.
+- Remaining user validation: launch the installed app normally and test real video playback, Native VOT translation, linked volume sliders, presets, Smart Ducking, fixed reduction and Audio Booster by listening. Do not claim subjective audio quality verified until this is done.
 
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -33,7 +35,7 @@
 - Original/translation base gains: 0–100%; optional boost: 1×–4×; final translation graph gain must not exceed 4.0.
 - Smart Ducking uses RMS sidechain compression driven by translated audio: threshold 0.012, ratio 20, attack 110 ms, release 600 ms; ducking strength maps to the filter's `mix` parameter. This approximates the userscript's audible behavior; it does not reproduce its separate RMS gate and 520 ms hold exactly.
 - Work on `feature/native-vot` in the Cutieboy fork. Commit and fast-forward push to the fork when validated; never push or create commits in upstream.
-- Integration baseline: fork head `2724297f0b362a5a0796dfea9d40a2a3d2136f72` plus upstream `main` v1.0.2 `59fad98695499f17f79081d7250c6b6a15431f63`; merged and pushed as `06dcc22a344e8cdacd34e3cd6f62eb1272c6ce67`. Preserve the isolated original workspace and avoid destructive Git operations.
+- Integration baseline: fork head `2724297f0b362a5a0796dfea9d40a2a3d2136f72` plus upstream `main` v1.0.2 `59fad98695499f17f79081d7250c6b6a15431f63`; merged and pushed as `6456eccf97f1a053348a55f13a319fcee6b5a6a4`. Preserve the isolated original workspace and avoid destructive Git operations.
 
 ## Review Focus
 
