@@ -147,3 +147,24 @@ The manual mpv tests use local generated WAV/MP4 fixtures. The yt-dlp smoke test
 - [CONFIRMED] Locale parity: 10 files × 891 keys, including Restart voice-over.
 - [CONFIRMED] EXE: target\debug\streamtube.exe, 48,838,144 bytes, SHA-256 42BEB61F952F9598177B6178D7062CF371CB526FD05AB285A6E04BBFB54330A1, built 2026-11-27 22:18:06 +03.
 - [PENDING] Push feature/native-vot to the fork origin, then have the user verify restart on a known non-Russian video: automatic VOT → Cancel voice-over → Restart voice-over.
+
+
+## 2026-11-28 — Mixer design approved; implementation pending
+
+- [CONFIRMED] Approved feature design is in `docs/superpowers/specs/2026-11-28-native-vot-audio-mixer-design.md`. It specifies Smart Mix, Fixed Reduce, Balanced and Translation Only presets; independent original/Russian gains; Smart Ducking; fixed reduction; volume link; optional Audio Booster up to 4×.
+- [CONFIRMED] Implementation plan saved at `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`. Five tasks; no mixer source changes have been made. Plan approval and execution method are pending.
+- [CONFIRMED] Current local Git state: branch `feature/native-vot`, HEAD `d0187d2b8ee9d44df33b24c34187b6657917e69b`, MERGE_HEAD `7da65e55ae5a6d4c56b1df4df5e0ec57c65ba69e` (unfinished merge of release v1.0.0). The single `src/player/view.rs` conflict is resolved. Merge is uncommitted.
+- [CONFIRMED] 1.0.0 merged source passed `cargo check --locked`; full serial tests: 152 passed, 0 failed, 38 ignored.
+- [CONFIRMED] Upstream has since advanced to v1.0.1 / main `30182085588a60f6d9251c42491d7c6990a782ac`. Commit `ab315cf` materially changes player UI/controller/mpv code and fixes 1.0.0 regressions. Current origin/main remains v1.0.0 at `7da65e5`; feature remote remains `d0187d2`.
+- [DECISION REQUIRED] Recommended next step: finish/advance the local feature base to v1.0.1 before mixer implementation, then align the saved plan. No commit/push/PR or upstream write has occurred.
+
+## 2026-11-28 — Upstream v1.0.1 sync and Russian fork README
+
+- [CONFIRMED] Local `feature/native-vot` now includes upstream v1.0.1. Merge commits: v1.0.0 `e1f4e58788654be99f7df09d145feba5d4885c29`, v1.0.1 `99a3c6c6a7f55e54f16822b5a2011d9e0fc4ba99`. The latter has parents v1.0.0 merge and upstream main `30182085588a60f6d9251c42491d7c6990a782ac`; no rebase/force push.
+- [CONFIRMED] Validation on merged v1.0.1 + Native VOT: `cargo check --locked` PASS; MPV focused tests 13 passed / 4 ignored; VOT focused tests 29 passed / 5 ignored; full serial suite 152 passed / 0 failed / 38 ignored; `cargo check --locked --no-default-features` PASS; `cargo build --locked` PASS; `git diff --check` PASS.
+- [CONFIRMED] EXE: `target\\debug\\streamtube.exe`, 48,991,744 bytes, timestamp 2026-11-28 09:53:01 local; SHA-256 `2967ED34FC612D259F44A27F6F2A2411C4B9B65A4EE7F74412BD9F29160516C6`.
+- [CONFIRMED] Fork default branch `main` fast-forwarded to upstream v1.0.1 `3018208`. Feature branch published with Native VOT and v1.0.1 base; after README synchronization its head is `88cd781210ab764eb2f04fa6884b78a8f2d98594`. No writes to the original upstream repository; no PR.
+- [CONFIRMED] Public README updated in both fork branches in Russian. It explains the fork is independent/unofficial, summarizes Native VOT differences, states that the mixer is planned/not implemented, and discloses Yandex video URL/metadata and conditional source-audio processing. Default main README blob SHA `e41ff03f4187719d9454c0e42d4c0c298738ee55`; feature README blob SHA `9cfb86d43385933ebf18b3c16a67150314a16cf0`.
+- [PENDING MANUAL GITHUB SETTING] Repository short Description field is still in English: `Native YouTube client for Windows in Rust, with SponsorBlock, DeArrow and Return YouTube Dislike built in`. GitHub connector exposes repository metadata read but no update-repository-description action. Suggested Russian Description: `Русскоязычный форк Stream Tube для Windows и Linux: нативный клиент YouTube на Rust/GPUI с SponsorBlock, DeArrow и Return YouTube Dislike. В экспериментальной ветке — автоматическая русская AI-озвучка (Yandex Native VOT); микшер озвучки в разработке.`
+- [CONFIRMED] Five project continuity docs and `docs/superpowers/` mixer spec/plan remain uncommitted in the local working tree. Preserve them; do not use broad Git staging. No mixer implementation has started.
+- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.

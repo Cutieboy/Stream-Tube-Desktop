@@ -889,5 +889,22 @@
   "AI voice-over (Yandex)": "AI voice-over (Yandex)",
   "Cancel voice-over": "Cancel voice-over",
   "Restart voice-over": "Seslendirmeyi yeniden başlat",
-  "Voice-over active": "Voice-over active"
+  "Voice-over active": "Voice-over active",
+  "Voice-over mixer": "Seslendirme mikseri",
+  "Smart Mix": "Akıllı miks",
+  "Fixed Reduce": "Sabit azaltma",
+  "Balanced": "Dengeli",
+  "Translation Only": "Yalnızca çeviri",
+  "Custom": "Özel",
+  "Original volume": "Orijinal ses",
+  "Russian voice-over": "Rusça seslendirme",
+  "Link volumes": "Ses düzeylerini bağla",
+  "Automatically reduce original volume": "Orijinal sesi otomatik azalt",
+  "Smart Ducking": "Akıllı ses kısma",
+  "Ducking strength": "Ses kısma gücü",
+  "Fixed reduced volume": "Sabit orijinal ses düzeyi",
+  "Audio Booster": "Ses yükseltici",
+  "Boost amount": "Çeviri sesini yükselt",
+  "Applies to this and future voice-overs": "Bu ve gelecekteki seslendirmelere uygulanır",
+  "Settings will apply to the next voice-over": "Ayarlar bir sonraki seslendirmeye uygulanacak"
 }

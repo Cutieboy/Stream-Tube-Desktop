@@ -889,5 +889,22 @@
   "AI voice-over (Yandex)": "ИИ-озвучка (Яндекс)",
   "Cancel voice-over": "Остановить озвучку",
   "Restart voice-over": "Повторить озвучку",
-  "Voice-over active": "Перевод активен"
+  "Voice-over active": "Перевод активен",
+  "Voice-over mixer": "Микшер озвучки",
+  "Smart Mix": "Умный микс",
+  "Fixed Reduce": "Фиксированное снижение",
+  "Balanced": "Сбалансированный",
+  "Translation Only": "Только перевод",
+  "Custom": "Настраиваемый",
+  "Original volume": "Оригинальная дорожка",
+  "Russian voice-over": "Русская озвучка",
+  "Link volumes": "Связать уровни громкости",
+  "Automatically reduce original volume": "Автоматически снижать громкость оригинала",
+  "Smart Ducking": "Умное приглушение",
+  "Ducking strength": "Сила приглушения",
+  "Fixed reduced volume": "Фиксированный уровень оригинала",
+  "Audio Booster": "Усиление звука",
+  "Boost amount": "Усиление перевода",
+  "Applies to this and future voice-overs": "Применяется к текущим и будущим озвучкам",
+  "Settings will apply to the next voice-over": "Настройки будут применены к следующей озвучке"
 }

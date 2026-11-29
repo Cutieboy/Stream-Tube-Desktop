@@ -889,5 +889,22 @@
   "AI voice-over (Yandex)": "AI voice-over (Yandex)",
   "Cancel voice-over": "Cancel voice-over",
   "Restart voice-over": "Дыбыстауды қайта іске қосу",
-  "Voice-over active": "Voice-over active"
+  "Voice-over active": "Voice-over active",
+  "Voice-over mixer": "Дыбыстау микшері",
+  "Smart Mix": "Ақылды микс",
+  "Fixed Reduce": "Тұрақты азайту",
+  "Balanced": "Теңгерімді",
+  "Translation Only": "Тек аударма",
+  "Custom": "Теңшелетін",
+  "Original volume": "Түпнұсқа аудио",
+  "Russian voice-over": "Орысша дыбыстау",
+  "Link volumes": "Дыбыс деңгейлерін байланыстыру",
+  "Automatically reduce original volume": "Түпнұсқа аудионы автоматты азайту",
+  "Smart Ducking": "Ақылды бәсеңдету",
+  "Ducking strength": "Бәсеңдету күші",
+  "Fixed reduced volume": "Түпнұсқа аудио деңгейі",
+  "Audio Booster": "Аудио күшейткіш",
+  "Boost amount": "Аударманы күшейту",
+  "Applies to this and future voice-overs": "Осы және болашақ дыбыстауларға қолданылады",
+  "Settings will apply to the next voice-over": "Параметрлер келесі дыбыстауға қолданылады"
 }

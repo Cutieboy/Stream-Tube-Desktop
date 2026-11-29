@@ -889,5 +889,22 @@
   "AI voice-over (Yandex)": "AI voice-over (Yandex)",
   "Cancel voice-over": "Cancel voice-over",
   "Restart voice-over": "重新開始配音",
-  "Voice-over active": "Voice-over active"
+  "Voice-over active": "Voice-over active",
+  "Voice-over mixer": "配音混音器",
+  "Smart Mix": "智慧混音",
+  "Fixed Reduce": "固定降低",
+  "Balanced": "平衡",
+  "Translation Only": "僅翻譯音軌",
+  "Custom": "自訂",
+  "Original volume": "原始音訊",
+  "Russian voice-over": "俄語配音",
+  "Link volumes": "連動音量控制",
+  "Automatically reduce original volume": "自動降低原始音訊",
+  "Smart Ducking": "智慧閃避",
+  "Ducking strength": "閃避強度",
+  "Fixed reduced volume": "原始音訊固定音量",
+  "Audio Booster": "音訊增強",
+  "Boost amount": "翻譯音訊增強",
+  "Applies to this and future voice-overs": "套用於目前及後續配音",
+  "Settings will apply to the next voice-over": "設定將於下次配音時生效"
 }

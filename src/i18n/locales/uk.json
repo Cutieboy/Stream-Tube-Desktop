@@ -889,5 +889,22 @@
   "AI voice-over (Yandex)": "AI voice-over (Yandex)",
   "Cancel voice-over": "Cancel voice-over",
   "Restart voice-over": "Повторити озвучення",
-  "Voice-over active": "Voice-over active"
+  "Voice-over active": "Voice-over active",
+  "Voice-over mixer": "Мікшер озвучення",
+  "Smart Mix": "Розумний мікс",
+  "Fixed Reduce": "Фіксоване зниження",
+  "Balanced": "Збалансований",
+  "Translation Only": "Лише переклад",
+  "Custom": "Власний",
+  "Original volume": "Оригінальна доріжка",
+  "Russian voice-over": "Російське озвучення",
+  "Link volumes": "Зв’язати рівні гучності",
+  "Automatically reduce original volume": "Автоматично знижувати гучність оригіналу",
+  "Smart Ducking": "Розумне приглушення",
+  "Ducking strength": "Сила приглушення",
+  "Fixed reduced volume": "Фіксований рівень оригіналу",
+  "Audio Booster": "Підсилення звуку",
+  "Boost amount": "Підсилення перекладу",
+  "Applies to this and future voice-overs": "Застосовується до поточного й майбутніх озвучень",
+  "Settings will apply to the next voice-over": "Налаштування буде застосовано до наступного озвучення"
 }

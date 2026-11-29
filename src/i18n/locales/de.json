@@ -889,5 +889,22 @@
   "AI voice-over (Yandex)": "AI voice-over (Yandex)",
   "Cancel voice-over": "Cancel voice-over",
   "Restart voice-over": "Sprachübertragung neu starten",
-  "Voice-over active": "Voice-over active"
+  "Voice-over active": "Voice-over active",
+  "Voice-over mixer": "Voice-over-Mixer",
+  "Smart Mix": "Intelligenter Mix",
+  "Fixed Reduce": "Feste Absenkung",
+  "Balanced": "Ausgewogen",
+  "Translation Only": "Nur Übersetzung",
+  "Custom": "Benutzerdefiniert",
+  "Original volume": "Originalton",
+  "Russian voice-over": "Russische Sprachübertragung",
+  "Link volumes": "Lautstärkeregler koppeln",
+  "Automatically reduce original volume": "Originalton automatisch absenken",
+  "Smart Ducking": "Intelligentes Ducking",
+  "Ducking strength": "Ducking-Stärke",
+  "Fixed reduced volume": "Fester Originalpegel",
+  "Audio Booster": "Audio-Verstärker",
+  "Boost amount": "Verstärkung der Übersetzung",
+  "Applies to this and future voice-overs": "Gilt für diese und zukünftige Sprachübertragungen",
+  "Settings will apply to the next voice-over": "Die Einstellungen gelten für die nächste Sprachübertragung"
 }

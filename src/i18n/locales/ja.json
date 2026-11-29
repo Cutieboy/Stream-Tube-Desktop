@@ -889,5 +889,22 @@
   "AI voice-over (Yandex)": "AI voice-over (Yandex)",
   "Cancel voice-over": "Cancel voice-over",
   "Restart voice-over": "音声翻訳を再開",
-  "Voice-over active": "Voice-over active"
+  "Voice-over active": "Voice-over active",
+  "Voice-over mixer": "音声ミキサー",
+  "Smart Mix": "スマートミックス",
+  "Fixed Reduce": "固定低減",
+  "Balanced": "バランス",
+  "Translation Only": "翻訳のみ",
+  "Custom": "カスタム",
+  "Original volume": "元の音声",
+  "Russian voice-over": "ロシア語音声",
+  "Link volumes": "音量を連動",
+  "Automatically reduce original volume": "元の音声を自動的に下げる",
+  "Smart Ducking": "スマートダッキング",
+  "Ducking strength": "ダッキング強度",
+  "Fixed reduced volume": "元の音声レベル",
+  "Audio Booster": "オーディオブースター",
+  "Boost amount": "翻訳音声の増幅",
+  "Applies to this and future voice-overs": "現在および今後の音声翻訳に適用されます",
+  "Settings will apply to the next voice-over": "設定は次回の音声翻訳に適用されます"
 }
