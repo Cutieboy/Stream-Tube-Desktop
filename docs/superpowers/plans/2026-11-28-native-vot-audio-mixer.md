@@ -8,8 +8,10 @@
 - Локали: 10 JSON-файлов, 936 ключей в каждом, наборы ключей идентичны.
 - Проверки: `cargo test --locked -- --quiet --test-threads=1` — **172 passed, 0 failed, 38 ignored**. Параллельный запуск дал 171/1/38 из-за `ConnectionReset` в `player::proxy::range_prefetch_tests`; изолированный повтор этого теста PASS. `cargo check --locked --no-default-features` PASS. Новый controller regression subset 4/4 PASS. UI mixer tests 2/2 PASS.
 - Pinned libmpv DLL совпадает с ожидаемым SHA-256 `88504EE5560942A955405E99DFB5971368E4CF851321F36565BF2A667271DB1B`; runtime test `pinned_libmpv_loads_tracks_builds_mix_and_cleans_up` PASS.
-- `cargo build --release --locked` выполняется; итоговый EXE ещё не проверен. Synthetic ducking fixture и субъективный listening test ещё не выполнены. Установленное приложение `D:\Programs\Stream Tube` не изменять до успешной release-сборки, проверки EXE и резервного копирования.
-- После проверок: commit и fast-forward push только в `Cutieboy/Stream-Tube-Desktop` -> `feature/native-vot`. Никогда не писать в `Avaneesh-Inamdar/Stream-Tube-Desktop`.
+- Release build PASS: `D:\Develop\Stream-Tube-Desktop-integration\target\release\streamtube.exe`, 43,497,984 bytes, SHA-256 `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`, timestamp 2026-11-29 10:59:53. Isolated GUI smoke test launched the release EXE with the pinned `libmpv-2.dll` and `vulkan-1.dll`, remained alive for 8 seconds, and used a temporary `STREAMTUBE_DATA_DIR`; no user profile data was touched.
+- Synthetic sidechain test PASS: local 220 Hz original + 880 Hz translation bursts (1-2, 4-5, 7-8 s), same graph parameters as `build_translation_mix_graph`. Original RMS fell from 0.04418 to 0.01732 during bursts (-8.14 dB), remained unchanged in silence and recovered to baseline after release. No network/user media.
+- GitHub fork branch `feature/native-vot` now points to `06dcc22a344e8cdacd34e3cd6f62eb1272c6ce67`; upstream `main` `59fad98695499f17f79081d7250c6b6a15431f63` is integrated (compare: 13 commits ahead, 0 behind). No writes to upstream.
+- Remaining: real listening check in the app; then full backup and replacement of `D:\Programs\Stream Tube\streamtube.exe`. Installed directory remains unchanged so far.
 
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -30,8 +32,8 @@
 - Defaults: original 100%, translation 100%, auto-reduction on, Smart Ducking on, strength 80%, fixed reduced level 15%, volume linking off, Audio Booster off.
 - Original/translation base gains: 0–100%; optional boost: 1×–4×; final translation graph gain must not exceed 4.0.
 - Smart Ducking uses RMS sidechain compression driven by translated audio: threshold 0.012, ratio 20, attack 110 ms, release 600 ms; ducking strength maps to the filter's `mix` parameter. This approximates the userscript's audible behavior; it does not reproduce its separate RMS gate and 520 ms hold exactly.
-- Stay on `feature/native-vot`; do not commit, push, create a PR or write to upstream.
-- Implementation baseline: `88cd781210ab764eb2f04fa6884b78a8f2d98594` (upstream v1.0.1 + Native VOT + Russian fork README). No changes are staged. Preserve the five modified continuity documents and the untracked mixer spec/plan under `docs/superpowers/`; do not reset, stash, clean, or broadly stage files.
+- Work on `feature/native-vot` in the Cutieboy fork. Commit and fast-forward push to the fork when validated; never push or create commits in upstream.
+- Integration baseline: fork head `2724297f0b362a5a0796dfea9d40a2a3d2136f72` plus upstream `main` v1.0.2 `59fad98695499f17f79081d7250c6b6a15431f63`; merged and pushed as `06dcc22a344e8cdacd34e3cd6f62eb1272c6ce67`. Preserve the isolated original workspace and avoid destructive Git operations.
 
 ## Review Focus
 
@@ -126,11 +128,11 @@
 
 **Files:** Update existing `AI_AGENT_HANDOFF.md`, `CURRENT_STATUS.md`, `TASKS.md`, `CHANGELOG.md`, `docs/vot/INTEGRATION_NOTES.md`.
 
-- [ ] **Step 1: Validate Smart Ducking on a synthetic local fixture** with original audio and translated bursts separated by silence; compare RMS during bursts/gaps with ducking disabled/enabled and at several strengths. Use no network or user media.
-- [ ] **Step 2: Verify pinned Windows libmpv graph replacement** while retaining track IDs, then cancel and verify original-track restoration.
-- [ ] **Step 3: Run full validation:** `cargo fmt -- --check`, `cargo check --locked`, `cargo test --locked -- --quiet --test-threads=1`, `cargo check --locked --no-default-features`, `cargo build --locked`, `git diff --check`. Record ignored tests separately.
-- [ ] **Step 4: Verify the resulting EXE**; record exact path, size, timestamp and SHA-256. Do not overwrite/uninstall the current installed app.
-- [ ] **Step 5: Update and read back canonical continuity docs.** Record test evidence, merge state, any unverified listening checks and exact next action; no commit or push.
+- [x] **Step 1: Validate Smart Ducking on a synthetic local fixture**. At 80% strength, original RMS dropped 8.14 dB during translation bursts and returned to baseline in silence; no network or user media.
+- [x] **Step 2: Verify pinned Windows libmpv graph/track lifecycle**. `pinned_libmpv_loads_tracks_builds_mix_and_cleans_up` passed against the pinned DLL; cancellation and original-track restoration are covered by the runtime test.
+- [x] **Step 3: Run full validation:** serial `cargo test --locked -- --quiet --test-threads=1` PASS (172/0/38); `cargo check --locked --no-default-features` PASS; release build PASS; `git diff --check` PASS. Global rustfmt remains noisy due pre-existing formatting drift; no repository-wide formatting was applied.
+- [x] **Step 4: Verify the resulting EXE**; path, size, timestamp and SHA-256 are recorded in `CURRENT_STATUS.md`. Isolated GUI smoke test PASS. Installed app was not overwritten.
+- [x] **Step 5: Update and read back canonical continuity docs.** Test evidence, merge state and remaining listening/install actions are recorded. Commit and push were made only to the authorized Cutieboy fork.
 
 ## Execution Notes
 

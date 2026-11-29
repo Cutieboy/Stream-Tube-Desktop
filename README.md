@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/платформы-Windows%20%7C%20Linux-0078D6" alt="Windows и Linux">
   <img src="https://img.shields.io/badge/Rust-2024-B7410E" alt="Rust">
   <img src="https://img.shields.io/badge/лицензия-MIT-green" alt="MIT license">
-  <img src="https://img.shields.io/badge/основа-upstream%20v1.0.2-blue" alt="Upstream v1.0.1">
+  <img src="https://img.shields.io/badge/основа-upstream%20v1.0.2-blue" alt="Upstream v1.0.2">
 </p>
 
 <p align="center">

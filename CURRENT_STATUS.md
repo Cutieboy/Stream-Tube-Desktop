@@ -8,8 +8,10 @@
 - Локали: 10 JSON-файлов, 936 ключей в каждом, наборы ключей идентичны.
 - Проверки: `cargo test --locked -- --quiet --test-threads=1` — **172 passed, 0 failed, 38 ignored**. Параллельный запуск дал 171/1/38 из-за `ConnectionReset` в `player::proxy::range_prefetch_tests`; изолированный повтор этого теста PASS. `cargo check --locked --no-default-features` PASS. Новый controller regression subset 4/4 PASS. UI mixer tests 2/2 PASS.
 - Pinned libmpv DLL совпадает с ожидаемым SHA-256 `88504EE5560942A955405E99DFB5971368E4CF851321F36565BF2A667271DB1B`; runtime test `pinned_libmpv_loads_tracks_builds_mix_and_cleans_up` PASS.
-- `cargo build --release --locked` выполняется; итоговый EXE ещё не проверен. Synthetic ducking fixture и субъективный listening test ещё не выполнены. Установленное приложение `D:\Programs\Stream Tube` не изменять до успешной release-сборки, проверки EXE и резервного копирования.
-- После проверок: commit и fast-forward push только в `Cutieboy/Stream-Tube-Desktop` -> `feature/native-vot`. Никогда не писать в `Avaneesh-Inamdar/Stream-Tube-Desktop`.
+- Release build PASS: `D:\Develop\Stream-Tube-Desktop-integration\target\release\streamtube.exe`, 43,497,984 bytes, SHA-256 `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`, timestamp 2026-11-29 10:59:53. Isolated GUI smoke test launched the release EXE with the pinned `libmpv-2.dll` and `vulkan-1.dll`, remained alive for 8 seconds, and used a temporary `STREAMTUBE_DATA_DIR`; no user profile data was touched.
+- Synthetic sidechain test PASS: local 220 Hz original + 880 Hz translation bursts (1-2, 4-5, 7-8 s), same graph parameters as `build_translation_mix_graph`. Original RMS fell from 0.04418 to 0.01732 during bursts (-8.14 dB), remained unchanged in silence and recovered to baseline after release. No network/user media.
+- GitHub fork branch `feature/native-vot` now points to `06dcc22a344e8cdacd34e3cd6f62eb1272c6ce67`; upstream `main` `59fad98695499f17f79081d7250c6b6a15431f63` is integrated (compare: 13 commits ahead, 0 behind). No writes to upstream.
+- Remaining: real listening check in the app; then full backup and replacement of `D:\Programs\Stream Tube\streamtube.exe`. Installed directory remains unchanged so far.
 
 
 Updated: 2026-11-27 14:31 +03
