@@ -166,7 +166,7 @@ Status supersedes the earlier “offline protocol prototype only” description:
 - API default origin: `https://api.browser.yandex.ru`; environment override: `STREAMTUBE_VOT_API_ORIGIN`.
 - Required client signing key environment variable: `STREAMTUBE_VOT_CLIENT_KEY`. Value is injected as UTF-8 bytes; no key is embedded or logged.
 - Component version: `26.11.1.1124`.
-- Direct provider only. No VOT worker, media proxy, Lively Voice or optional OAuth. The worker remains a separate trust boundary and is not used.
+- Direct provider only. No VOT worker, media proxy, or optional OAuth. The worker remains a separate trust boundary and is not used. *(Note: Lively Voice protocol flag and UI toggle were added on 2026-11-29).*
 - Translation request fields follow the pinned `vot.js` `encodeTranslationRequest`: firstRequest=true, unknown0=true, unknown2=true, configVersion=2, optional source language (or auto), forceSourceLang=false, wasStream=false, bypassCache=false, useLivelyVoice=false.
 - Status handling: FAILED → terminal failure; FINISHED/PART_CONTENT → HTTPS translated audio URL (PART_CONTENT is polled again when remainingTime >= 1); WAITING/LONG_WAITING → bounded poll; AUDIO_REQUESTED → one original-audio chunk upload then immediate translation re-request; SESSION_REQUIRED → explicit failure.
 - Audio chunks obey 5,295,308-byte minimum; only the final chunk declares `audioPartsLength`. Chunk IDs are zero-based and file ID is stable for one upload.

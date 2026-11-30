@@ -1,5 +1,27 @@
 # AI Agent Handoff — Stream Tube / Native VOT
 
+
+## Диагностика отсутствующей русской озвучки — 2026-11-29
+
+**Подтверждённые результаты для видео `XSVMmPcnjBQ` (404 с):**
+- `yt-dlp` из системного пути `C:\Program Files\yt-dlp\yt-dlp.exe` возвращает `language=en`; аудиоформаты также помечены `en`. `settings.json` не задаёт отдельный `ytdlp_path`, но fallback через PATH разрешает бинарник.
+- Реальный вызов приложения `crate::vot::translate_video()` для URL `https://www.youtube.com/watch?v=XSVMmPcnjBQ` получает от Yandex состояние `READY`; аудио размещено на хосте `vtrans.s3-private.mds.yandex.net`.
+- Отдельный временный ignored runtime test на pinned `libmpv-2.dll` получил URL через `translate_video()`, успешно выполнил `audio-add`, обнаружил внешнюю дорожку `id=2` (исходная тестовая дорожка `id=1`) и получил успешный command-reply на `lavfi-complex` граф. Результат: `LIVE_VOT_MPV_RESULT=TRACK_LOADED_AND_MIX_ACKNOWLEDGED`; 1 passed.
+- Временный тест в `src/player/mpv.rs` удалён в `finally`; исходный файл восстановлен побайтно. `git diff --check` PASS; рабочее дерево чистое.
+
+**Что ещё НЕ подтверждено:**
+- Runtime-путь `maybe_start_automatic_vot()` не наблюдался на запущенном пользовательском плеере; не доказано, что событие `PlaybackReady` приходит и запускает запрос для этого видео.
+- Runtime mpv test использовал синтетический локальный WAV как original track, а не реальную YouTube-дорожку. Не проверены фактические `track-list` / language tags YouTube, выбор `original_audio_id`, вывод звука на устройство и слышимость перевода.
+- Тест command-reply подтверждает принятие графа, но не акустический результат. Нельзя считать проблему исправленной.
+
+**Текущая гипотеза для дальнейшей изоляции:** оставшийся дефект находится в соединении контроллера с реальными playback events / YouTube track metadata либо в фактическом аудиовыводе, а не в доступности Yandex API или базовой поддержке внешней HTTPS-дорожки и микшера libmpv. Это гипотеза, не установленная причина.
+
+**Следующие шаги:**
+1. Получить наблюдение из пользовательского запуска: состояние строки VOT (Detecting / Sending / Voice-over active / отсутствие строки), toast/ошибка и фактическое состояние плеера для `XSVMmPcnjBQ`.
+2. Если VOT запускается, снять безопасную диагностику реального `mpv.tracks()` до/после добавления дорожки: ID, type, language, selected, external; URL и query не логировать.
+3. Сопоставить `original_audio_id`, translation track ID и значения `vot_mixer` с фактическим `lavfi-complex`; проверить аудиовывод на WASAPI. Не менять настройки и не устанавливать новый EXE без отдельного согласования.
+4. Только после локализации причины вносить fix, тестировать, собирать и отдельно согласовывать установку.
+
 ## Актуальный checkpoint — 2026-11-29 (upstream 1.0.2 + Native VOT mixer)
 
 - Текущая интеграционная рабочая копия: `D:\Develop\Stream-Tube-Desktop-integration`, ветка `integration/upstream-1.0.2`. Основа — опубликованная ветка форка `feature/native-vot` на `2724297f0b362a5a0796dfea9d40a2a3d2136f72`; upstream `main` — `59fad98695499f17f79081d7250c6b6a15431f63`.
@@ -471,3 +493,92 @@ The previous chat contains many skipped/truncated messages. Where chat claims co
 - [PENDING MANUAL GITHUB SETTING] Repository short Description field is still in English: `Native YouTube client for Windows in Rust, with SponsorBlock, DeArrow and Return YouTube Dislike built in`. GitHub connector exposes repository metadata read but no update-repository-description action. Suggested Russian Description: `Русскоязычный форк Stream Tube для Windows и Linux: нативный клиент YouTube на Rust/GPUI с SponsorBlock, DeArrow и Return YouTube Dislike. В экспериментальной ветке — автоматическая русская AI-озвучка (Yandex Native VOT); микшер озвучки в разработке.`
 - [CONFIRMED] Five project continuity docs and `docs/superpowers/` mixer spec/plan remain uncommitted in the local working tree. Preserve them; do not use broad Git staging. No mixer implementation has started.
 - [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.
+
+## 2026-11-29 — Follow-up: quality reload / Smart Mix / live voices
+
+- Confirmed: pinned Windows libmpv reproduces `EndFile error=loading failed` when `loadfile replace` is issued while Native VOT `lavfi-complex` and an external translation track are active. Exact local WAV fixture, no network/user media.
+- Confirmed workaround: `cleanup_translation_audio_blocking()` (clear graph, remove translation track) followed by replacement load passes on the same pinned DLL.
+- New controller change: `load_current()` now routes active/pending VOT through `begin_vot_safe_reload()`. It cancels the token, waits for the VOT worker lock, obtains graph lock, drains any late-created translated track, waits for graph/track cleanup and original `aid` restoration, then resumes load only if `load_serial` and video ID still match. Cleanup errors abort reload and report an error rather than risking silent playback.
+- Mixer update change: active graph updates now wait for mpv command acknowledgement on a blocking worker. Revisions ensure only the newest slider/preset update may initiate fallback cancellation after a command failure.
+- Validation: `cargo check --locked --features native-vot` PASS; `cargo check --locked --no-default-features` PASS; controller mixer tests, mixer model tests, UI mixer tests PASS; pinned libmpv track/mix/cleanup runtime test PASS.
+- Muted WASAPI runtime diagnostic with local original+translation WAV: graph parsed by FFmpeg, `[wasapi]` AO opened, `PlaybackRestart=true`, `time-pos` advanced, no EndFile errors. This confirms graph/device startup, not audible PCM or user's YouTube track mapping.
+- Smart Mix silent-on-user-stream remains unproven. Need instrument actual source/translation audio IDs, `aid`, selected flags, command reply and real output; do not claim fixed based on local fixture.
+- Live Voices: *(Superseded: initially not implemented at this checkpoint; subsequent 2026-11-29 follow-up section below implemented `use_lively_voice` setting and protobuf flag; real server response remains unverified).*
+- No temporary diagnostic tests remain. `git diff --check` PASS. Only source change is `src/player/controller.rs` plus the four canonical docs. Installed EXE unchanged: SHA-256 `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`.
+- Next: add a persistent controller reload-interleaving regression test, then validate the new build on the real YouTube video with VOT active. Instrument Smart Mix track IDs and audible output. (Live Voices implementation detailed below). Do not install without approval.
+
+
+## 2026-11-29 — Full validation and release artifact
+
+- Full serial test suite: `cargo test --locked --features native-vot -- --test-threads=1` — **172 passed, 0 failed, 38 ignored**.
+- Release build: `cargo build --locked --release --features native-vot` — PASS; artifact `target/release/streamtube.exe`, 43,509,248 bytes, 2026-11-29 15:55:06 local; SHA-256 `518B11AAD0319F385F5AE15ABC34BAF453D217C7759C743F4ABE515165E2B5A7`.
+- Installed EXE remains unchanged: 43,497,984 bytes; SHA-256 `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`.
+- `git diff --check` PASS; scan confirms no temporary diagnostic test identifiers remain.
+- `cargo fmt --all -- --check` reports extensive pre-existing formatting differences throughout unrelated repository files. Do not run whole-repo formatting because that would create unrelated changes. New controller code is formatted consistently with adjacent project style.
+- No install, commit, push or PR performed. Remaining validation: persistent regression test for controller reload interleavings; real YouTube Smart Mix audible output/track mapping; Live Voices provider implementation.
+
+
+## 2026-11-29 — Native VOT release installed and launch verified
+
+- User explicitly authorized installation. Replaced only `D:\Programs\Stream Tube\streamtube.exe` with the release build from `target\release\streamtube.exe`.
+- Pre-install executable copied to `D:\Programs\_Backups\Stream Tube_2026-11-29_pre-native-vot-install\streamtube.exe` and SHA-256 verified: `25E8C481AE1B979A349E316C2E8E27253FD44FA0CF0CC53B16A8FD0366BE1BD6`.
+- Installed EXE SHA-256 verified after replacement: `518B11AAD0319F385F5AE15ABC34BAF453D217C7759C743F4ABE515165E2B5A7` (43,509,248 bytes).
+- Launch smoke test PASS: process `streamtube` (PID 39036) remained running after 6 seconds from the installed path. This verifies process startup only, not real YouTube playback, audible Native VOT, Smart Mix audibility or Live Voices.
+- No DLLs, user data, settings, or other installation files were intentionally changed. No commit, push or PR.
+- Next validation: user should test `https://youtu.be/XSVMmPcnjBQ` in the installed app and report whether Russian voice-over is audible and whether quality switching / Smart Mix work.
+
+
+## 2026-11-29 — Live Voices integration and Smart Mix diagnostics
+
+### Upstream VOT research
+
+- Studied `ilyhalight/voice-over-translation` source: `src/core/translationHandler.ts`, `src/components/SegmentedButton/VoicePopover.tsx`, `src/components/SegmentedButton/SegmentedButton.tsx`, `src/VideoHandler.ts`, `src/stores/settings.ts`, and `src/ui/translationCommands.ts`.
+- Upstream distinguishes Standard Voices and Live Voices. Live is requested using the Yandex `useLivelyVoice` flag; it is not a separately downloadable audio product. Upstream setting is `useLivelyVoice`, default false. The source's VideoHandler permits Live for Russian response language. The translation handler retries with Standard only when the server explicitly indicates ordinary voices are available; auth failures are not treated as voice-unavailability fallback.
+- Upstream sends source audio only when Yandex replies `AUDIO_REQUESTED`; a `READY` response already provides an audio URL. The client uses `bypass_cache=false` (does not ask to bypass Yandex translation cache). Previously tested video `XSVMmPcnjBQ` returned `READY`; no audio upload was required in that tested request.
+
+### Native VOT implementation changes
+
+- Added persistent setting `vot_use_lively_voice`, default false (Standard Voices), with a mixer-menu toggle applying to future translation requests.
+- Passed the setting through `TranslationRequest` into protobuf field 18 (`use_lively_voice`). Parsed response field 10 (`is_lively_voice`) and propagated it through provider/job result state.
+- Added fallback to Standard only for the upstream explicit message indicating ordinary voice availability. Auth-required and network failures do not trigger silent fallback.
+- Added protocol/provider regression tests: Live request field/value, response flag parsing/propagation, fallback eligibility and non-fallback for auth/network errors.
+- All 10 locale JSON files are valid and have identical key sets: 939 keys per locale.
+
+### Smart Mix diagnosis / mitigation
+
+- Reproduced active-playback graph switching using pinned libmpv and generated local WAV tracks with PCM output. Switched Smart Mix (sidechaincompress) → Balanced while playing; output contained 1,920,000 bytes and 959,200 non-zero samples. Generic live graph replacement did not silence this synthetic fixture.
+- This does NOT reproduce the real YouTube/Yandex silence. Root cause remains unconfirmed.
+- Hardened graph request ordering: after acquiring the graph lock, an obsolete mixer revision is now discarded before its MPV command is submitted. This prevents an older asynchronous update from overwriting a newer UI selection.
+- After graph acknowledgement, debug output now records original/translation track IDs, selected/external flags, language and app mute state; no audio URLs or audio payloads are logged. This is intended to diagnose the real playback case.
+
+### Validation and artifact
+
+- Full serial native-vot suite: **174 passed, 0 failed, 38 ignored**.
+- Focused VOT suite: **31 passed, 0 failed, 5 ignored**.
+- `cargo check --locked --features native-vot`: PASS.
+- `cargo check --locked --no-default-features`: PASS.
+- All locale JSON parsed; parity 10 × 939; `git diff --check`: PASS.
+- Release build PASS: `target/release/streamtube.exe`, 43,556,352 bytes, SHA-256 `C1570E3DC4AFED56EBAFBF3F6700D47ADD2A3B51A9C2A698833BDCC1FD60039E` (2026-11-29 17:03 local).
+- This build is NOT installed. Installed EXE remains the prior version (SHA-256 `518B11AAD0319F385F5AE15ABC34BAF453D217C7759C743F4ABE515165E2B5A7`). No installation, commit, push or PR was performed.
+
+### Remaining
+
+- User playback is required to capture the real track-list/mute snapshot immediately after Smart Mix activation and confirm whether sound returns.
+- Live Voices has been wired and locally protocol-tested but not yet verified against a live Yandex response/account. Setting affects the next translation; it does not re-request the current video's voice-over.
+- The Yandex cache behavior is respected by `bypass_cache=false`; no guarantee is made that every video already has a cached translation. Source-audio upload remains conditional on `AUDIO_REQUESTED`.
+
+## 2026-11-29 — Safe playback/VOT diagnostics (second diagnostic build)
+
+- User authorized standing permission for code changes, rebuilds and reinstallations.
+- Added persistent safe diagnostic events to `%APPDATA%\StreamTube\diagnostics\playback-diagnostics.log` for language gate/fallback, VOT provider stages, external mpv track addition (sanitized failure category), graph activation, original track snapshot, audio-only/quality toggles, `vid` mode, loadfile result, FileLoaded and PlaybackRestart track snapshots.
+- No signed URLs, tokens, cookies, audio payloads or media URLs are logged.
+- First diagnostic log showed Yandex READY twice; one external track add failed, a later add succeeded and the mix graph reached active state. Later attempts failed to identify the original audio track. Actual audibility remains unverified.
+- Validation: `cargo check --locked --features native-vot` PASS; serial tests **174 passed / 0 failed / 38 ignored**; `cargo check --locked --no-default-features` PASS; release build PASS; `git diff --check` PASS.
+- Installed diagnostic EXE SHA-256 `14CC683FFBAB10B52536641978698F9C39F579AD585596EC704813AA96F360F8`, 43,630,592 bytes. Backup of prior binary: `D:\Programs\_Backups\Stream-Tube_2026-11-29_diag2-preinstall_2026-11-29_21-27-01\streamtube.exe`.
+- Next: real user test on `XSVMmPcnjBQ`, including Audio only ON/OFF once; inspect appended persistent log before changing playback code.
+
+
+## Latest continuation — 2026-11-29
+The latest fix in `src/vot.rs`, `src/player/controller.rs`, and `src/player/view.rs` preserves Yandex's actual Live Voices response flag and makes the voice-style toggle restart an active/in-flight VOT job without reloading the video. The existing cancellation path owns graph reset, external-track removal, and original-track restoration; the worker lock serializes the replacement. Build/test results: native VOT `cargo check` passed; native VOT tests passed (174/0/38). Do not claim Smart Mix sync is fixed: repeated `lavfi-complex` graph replacement remains a candidate cause and needs real playback verification. Installed EXE has not been replaced by this change.
+
+Installation completed 2026-11-29 22:34: release binary from this worktree copied to `D:\Programs\Stream Tube\streamtube.exe`; SHA256 `A8DA42BBD4659C0BC88D7D7161491733164C08D57365E065E4D6D623B4367F45` (43,575,808 bytes). Backup: `D:\Programs\_Backups\Stream-Tube_2026-11-29_voice-switch-fix_2026-11-29_22-34-12\streamtube.exe`. App launched as PID 34876. Still outstanding: validate actual Live Voices audio and long-run A/V sync, especially after Smart Mix slider/preset changes. Do not report sync defect resolved yet.

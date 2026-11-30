@@ -1,6 +1,26 @@
 # Tasks — Native VOT
 
-## Актуальный checkpoint — 2026-11-29 (upstream 1.0.2 + Native VOT mixer)
+
+## Диагностика отсутствующей русской озвучки — 2026-11-29
+
+**Подтверждённые результаты для видео `XSVMmPcnjBQ` (404 с):**
+- `yt-dlp` из системного пути `C:\Program Files\yt-dlp\yt-dlp.exe` возвращает `language=en`; аудиоформаты также помечены `en`. `settings.json` не задаёт отдельный `ytdlp_path`, но fallback через PATH разрешает бинарник.
+- Реальный вызов приложения `crate::vot::translate_video()` для URL `https://www.youtube.com/watch?v=XSVMmPcnjBQ` получает от Yandex состояние `READY`; аудио размещено на хосте `vtrans.s3-private.mds.yandex.net`.
+- Отдельный временный ignored runtime test на pinned `libmpv-2.dll` получил URL через `translate_video()`, успешно выполнил `audio-add`, обнаружил внешнюю дорожку `id=2` (исходная тестовая дорожка `id=1`) и получил успешный command-reply на `lavfi-complex` граф. Результат: `LIVE_VOT_MPV_RESULT=TRACK_LOADED_AND_MIX_ACKNOWLEDGED`; 1 passed.
+- Временный тест в `src/player/mpv.rs` удалён в `finally`; исходный файл восстановлен побайтно. `git diff --check` PASS; рабочее дерево чистое.
+
+**Что ещё НЕ подтверждено:**
+- Runtime-путь `maybe_start_automatic_vot()` не наблюдался на запущенном пользовательском плеере; не доказано, что событие `PlaybackReady` приходит и запускает запрос для этого видео.
+- Runtime mpv test использовал синтетический локальный WAV как original track, а не реальную YouTube-дорожку. Не проверены фактические `track-list` / language tags YouTube, выбор `original_audio_id`, вывод звука на устройство и слышимость перевода.
+- Тест command-reply подтверждает принятие графа, но не акустический результат. Нельзя считать проблему исправленной.
+
+**Текущая гипотеза для дальнейшей изоляции:** оставшийся дефект находится в соединении контроллера с реальными playback events / YouTube track metadata либо в фактическом аудиовыводе, а не в доступности Yandex API или базовой поддержке внешней HTTPS-дорожки и микшера libmpv. Это гипотеза, не установленная причина.
+
+**Следующие шаги:**
+1. Получить наблюдение из пользовательского запуска: состояние строки VOT (Detecting / Sending / Voice-over active / отсутствие строки), toast/ошибка и фактическое состояние плеера для `XSVMmPcnjBQ`.
+2. Если VOT запускается, снять безопасную диагностику реального `mpv.tracks()` до/после добавления дорожки: ID, type, language, selected, external; URL и query не логировать.
+3. Сопоставить `original_audio_id`, translation track ID и значения `vot_mixer` с фактическим `lavfi-complex`; проверить аудиовывод на WASAPI. Не менять настройки и не устанавливать новый EXE без отдельного согласования.
+4. Только после локализации причины вносить fix, тестировать, собирать и отдельно согласовывать установку.## Актуальный checkpoint — 2026-11-29 (upstream 1.0.2 + Native VOT mixer)
 
 - Текущая интеграционная рабочая копия: `D:\Develop\Stream-Tube-Desktop-integration`, ветка `integration/upstream-1.0.2`. Основа — опубликованная ветка форка `feature/native-vot` на `2724297f0b362a5a0796dfea9d40a2a3d2136f72`; upstream `main` — `59fad98695499f17f79081d7250c6b6a15431f63`.
 - Upstream v1.0.2 интегрирован в форк; конфликтующие изменения `controller.rs` и `view.rs` разрешены на уровне отдельных hunks, не заменой файлов целиком. В общих ключах локалей приоритет у свежих upstream-переводов; VOT-only ключи сохранены. README сохраняет русскоязычную идентичность форка.
@@ -177,4 +197,66 @@
 - [CONFIRMED] Public README updated in both fork branches in Russian. It explains the fork is independent/unofficial, summarizes Native VOT differences, states that the mixer is planned/not implemented, and discloses Yandex video URL/metadata and conditional source-audio processing. Default main README blob SHA `e41ff03f4187719d9454c0e42d4c0c298738ee55`; feature README blob SHA `9cfb86d43385933ebf18b3c16a67150314a16cf0`.
 - [PENDING MANUAL GITHUB SETTING] Repository short Description field is still in English: `Native YouTube client for Windows in Rust, with SponsorBlock, DeArrow and Return YouTube Dislike built in`. GitHub connector exposes repository metadata read but no update-repository-description action. Suggested Russian Description: `Русскоязычный форк Stream Tube для Windows и Linux: нативный клиент YouTube на Rust/GPUI с SponsorBlock, DeArrow и Return YouTube Dislike. В экспериментальной ветке — автоматическая русская AI-озвучка (Yandex Native VOT); микшер озвучки в разработке.`
 - [CONFIRMED] Five project continuity docs and `docs/superpowers/` mixer spec/plan remain uncommitted in the local working tree. Preserve them; do not use broad Git staging. No mixer implementation has started.
-- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.
+- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.## 2026-11-29 follow-up — Native VOT playback defects
+
+- [x] Reproduce active VOT `loadfile replace` failure on pinned libmpv with local fixture.
+- [x] Verify cleanup-first replacement succeeds on pinned libmpv.
+- [x] Add acknowledged async cleanup before `load_current()` reload; guard continuation by video ID and load serial.
+- [x] Make live mixer graph updates await mpv command reply off GPUI; ignore stale revision completions.
+- [x] Verify Native VOT and no-default-features compile checks.
+- [x] Verify focused controller/model/UI mixer tests and pinned libmpv lifecycle test.
+- [x] Verify muted WASAPI Smart Mix graph starts and advances playback with local fixtures.
+- [ ] Add persistent regression test for `load_current()`/VOT cleanup interleavings (current mpv replace test is a temporary diagnostic; remove verified).
+- [ ] Reproduce and instrument user-reported all-track silence with actual YouTube source track mapping and output signal.
+- [x] ~~Implement a Live Voices provider/auth path; current Native VOT deliberately exposes Yandex only.~~ *(Superseded: Live Voices implemented via Yandex protobuf `use_lively_voice` on 2026-11-29; real server response remains unverified).*
+- [x] Full serial suite and release build; install only after explicit approval.
+
+
+## 2026-11-29 validation checkpoint
+
+- [x] Full serial test suite: 172 passed / 0 failed / 38 ignored.
+- [x] Release build with Native VOT.
+- [x] Verify release artifact size and SHA-256; installed EXE remains unchanged.
+- [x] `git diff --check`; confirm temporary diagnostics removed.
+- [x] Record whole-repository rustfmt check failure as pre-existing formatting debt; avoid unrelated mass formatting.
+- [ ] Add persistent regression test for `load_current()`/VOT cleanup interleavings.
+- [ ] Reproduce user-reported Smart Mix silence with real YouTube track mapping and audible/output-signal validation.
+- [x] ~~Implement Live Voices provider/auth path.~~ *(Superseded: Live Voices integrated via Yandex `use_lively_voice` setting/protocol).*
+- [ ] Obtain user approval before installing the new EXE.
+
+
+## 2026-11-29 installation checkpoint
+
+- [x] Install verified Native VOT release EXE after explicit user approval.
+- [x] Preserve and hash-verify previous installed EXE backup.
+- [x] Verify installed EXE SHA-256 matches release artifact.
+- [x] Launch installed app and confirm process remains alive for 6 seconds.
+- [ ] Validate real YouTube voice-over and audio mixer audibility on user playback.
+- [ ] Verify quality-switch regression on real playback.
+- [ ] Implement persistent controller interleaving regression coverage.
+- [x] ~~Investigate Live Voices provider/auth support.~~ *(Superseded: Live Voices integrated into Yandex provider on 2026-11-29).*
+
+
+## 2026-11-29 Live Voices / Smart Mix follow-up
+
+- [x] Research upstream Standard Voices vs Live Voices implementation.
+- [x] Add persistent Native VOT Live Voices request setting and mixer-menu toggle (default Standard).
+- [x] Encode `use_lively_voice` in request and propagate server's `is_lively_voice` response flag.
+- [x] Add restricted fallback to Standard only for explicit ordinary-voice availability response.
+- [x] Add protocol/provider tests and verify all 10 locale files.
+- [x] Reproduce active libmpv graph hot-swap using PCM output; synthetic output remains non-silent.
+- [x] Reject obsolete asynchronous mixer revisions before applying their graph.
+- [x] Add safe track/mute diagnostic snapshot after successful graph application.
+- [ ] Verify Smart Mix on the real YouTube video using diagnostic snapshot; identify and fix the remaining silence.
+- [ ] Verify Live Voices against a live Yandex translation response and confirm the actual voice path.
+- [ ] Install the new release only after explicit user approval.
+
+## 2026-11-29 — Safe playback/VOT diagnostics (second diagnostic build)
+
+- User authorized standing permission for code changes, rebuilds and reinstallations.
+- Added persistent safe diagnostic events to `%APPDATA%\StreamTube\diagnostics\playback-diagnostics.log` for language gate/fallback, VOT provider stages, external mpv track addition (sanitized failure category), graph activation, original track snapshot, audio-only/quality toggles, `vid` mode, loadfile result, FileLoaded and PlaybackRestart track snapshots.
+- No signed URLs, tokens, cookies, audio payloads or media URLs are logged.
+- First diagnostic log showed Yandex READY twice; one external track add failed, a later add succeeded and the mix graph reached active state. Later attempts failed to identify the original audio track. Actual audibility remains unverified.
+- Validation: `cargo check --locked --features native-vot` PASS; serial tests **174 passed / 0 failed / 38 ignored**; `cargo check --locked --no-default-features` PASS; release build PASS; `git diff --check` PASS.
+- Installed diagnostic EXE SHA-256 `14CC683FFBAB10B52536641978698F9C39F579AD585596EC704813AA96F360F8`, 43,630,592 bytes. Backup of prior binary: `D:\Programs\_Backups\Stream-Tube_2026-11-29_diag2-preinstall_2026-11-29_21-27-01\streamtube.exe`.
+- Next: real user test on `XSVMmPcnjBQ`, including Audio only ON/OFF once; inspect appended persistent log before changing playback code.
