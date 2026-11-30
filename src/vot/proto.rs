@@ -563,8 +563,8 @@ mod tests {
             response_language: "ru".into(),
             unknown2: true,
             config_version: 2,
-            bypass_cache: true,
-            use_lively_voice: false,
+            bypass_cache: false,
+            use_lively_voice: true,
             video_title: "title".into(),
         };
         let b = q.encode();
@@ -572,7 +572,11 @@ mod tests {
         let mut got = vec![];
         while let Some(x) = r.next().unwrap() {
             got.push(x);
-            r.skip(x.1).unwrap();
+            if x.0 == 18 {
+                assert_eq!(r.varint().unwrap(), 1, "Live Voices flag must be true");
+            } else {
+                r.skip(x.1).unwrap();
+            }
         }
         assert_eq!(
             got,
@@ -588,7 +592,7 @@ mod tests {
                 (14, 2),
                 (15, 0),
                 (16, 0),
-                (17, 0),
+                (18, 0),
                 (19, 2)
             ]
         );
@@ -599,13 +603,14 @@ mod tests {
         b.extend_from_slice(b"https://");
         b.push(0x11);
         b.extend_from_slice(&42.25f64.to_le_bytes());
-        b.extend_from_slice(&[0x20, 5, 0x28, 10, 0x3a, 2, b'i', b'd']);
+        b.extend_from_slice(&[0x20, 5, 0x28, 10, 0x3a, 2, b'i', b'd', 0x50, 0x01]);
         let x = decode_translation_response(&b).unwrap();
         assert_eq!(x.url.as_deref(), Some("https://"));
         assert_eq!(x.duration, Some(42.25));
         assert_eq!(x.status, 5);
         assert_eq!(x.remaining_time, Some(10));
         assert_eq!(x.translation_id, "id");
+        assert!(x.is_lively_voice);
     }
     #[test]
     fn audio_upload_encodes_nested_chunk_envelope() {

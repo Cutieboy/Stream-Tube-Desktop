@@ -563,6 +563,7 @@ const OBSERVED: &[(&str, c_int)] = &[
     ("demuxer-cache-state", MPV_FORMAT_NODE),
     ("speed", MPV_FORMAT_DOUBLE),
     ("volume", MPV_FORMAT_DOUBLE),
+    #[cfg(any(test, feature = "native-vot"))]
     ("mute", MPV_FORMAT_FLAG),
     ("dwidth", MPV_FORMAT_DOUBLE),
     ("dheight", MPV_FORMAT_DOUBLE),

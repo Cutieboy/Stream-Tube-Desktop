@@ -934,5 +934,8 @@
   "Audio Booster": "Amplificateur audio",
   "Boost amount": "Amplification de la traduction",
   "Applies to this and future voice-overs": "Concerne cette voix off et les suivantes",
-  "Settings will apply to the next voice-over": "Les réglages seront appliqués à la prochaine voix off"
+  "Settings will apply to the next voice-over": "Les réglages seront appliqués à la prochaine voix off",
+  "Voice style": "Style vocal",
+  "Standard Voices": "Voix standard",
+  "Live Voices": "Voix en direct"
 }

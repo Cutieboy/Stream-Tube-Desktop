@@ -934,5 +934,8 @@
   "Audio Booster": "オーディオブースター",
   "Boost amount": "翻訳音声の増幅",
   "Applies to this and future voice-overs": "現在および今後の音声翻訳に適用されます",
-  "Settings will apply to the next voice-over": "設定は次回の音声翻訳に適用されます"
+  "Settings will apply to the next voice-over": "設定は次回の音声翻訳に適用されます",
+  "Voice style": "音声スタイル",
+  "Standard Voices": "標準音声",
+  "Live Voices": "ライブ音声"
 }

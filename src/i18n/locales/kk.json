@@ -934,5 +934,8 @@
   "Audio Booster": "Аудио күшейткіш",
   "Boost amount": "Аударманы күшейту",
   "Applies to this and future voice-overs": "Осы және болашақ дыбыстауларға қолданылады",
-  "Settings will apply to the next voice-over": "Параметрлер келесі дыбыстауға қолданылады"
+  "Settings will apply to the next voice-over": "Параметрлер келесі дыбыстауға қолданылады",
+  "Voice style": "Дауыс стилі",
+  "Standard Voices": "Стандартты дауыстар",
+  "Live Voices": "Тікелей дауыстар"
 }

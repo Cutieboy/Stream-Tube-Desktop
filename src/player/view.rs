@@ -2843,6 +2843,29 @@ impl PlayerView {
                 let settings = pl.vot_mixer_settings();
                 let visibility = vot_mixer_control_visibility(settings);
                 panel = panel.child(vot_mixer_header.expect("mixer header created for mixer menu"));
+                let live_voice_enabled = store::settings_snapshot().vot_use_lively_voice;
+                panel = panel.child(
+                    row(
+                        "vot-live-voices".into(),
+                        Some("audio-waveform"),
+                        translate("Voice style").into(),
+                        Some(translate(if live_voice_enabled { "Live Voices" } else { "Standard Voices" }).into()),
+                        live_voice_enabled,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        let next_mode = !store::settings_snapshot().vot_use_lively_voice;
+                        store::update_settings(|settings| settings.vot_use_lively_voice = next_mode);
+                        // Replace the active VOT track without reloading the video.
+                        view.player.update(cx, |player, cx| {
+                            if let Some(video_id) = player.video.as_ref().map(|video| video.id.clone()) {
+                                if player.vot_status().is_some() {
+                                    player.start_vot_translation(&video_id, cx);
+                                }
+                            }
+                        });
+                        cx.notify();
+                    })),
+                );
                 for (preset, label) in [
                     (VotMixerPreset::SmartMix, "Smart Mix"),
                     (VotMixerPreset::FixedReduce, "Fixed Reduce"),

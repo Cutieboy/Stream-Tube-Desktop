@@ -934,5 +934,8 @@
   "Audio Booster": "Усиление звука",
   "Boost amount": "Усиление перевода",
   "Applies to this and future voice-overs": "Применяется к текущим и будущим озвучкам",
-  "Settings will apply to the next voice-over": "Настройки будут применены к следующей озвучке"
+  "Settings will apply to the next voice-over": "Настройки будут применены к следующей озвучке",
+  "Voice style": "Тип озвучки",
+  "Standard Voices": "Стандартные голоса",
+  "Live Voices": "Живые голоса"
 }

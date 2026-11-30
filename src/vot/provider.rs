@@ -248,7 +248,7 @@ impl<T: BinaryTransport> YandexVotClient<T> {
             unknown2: true,
             config_version: 2,
             bypass_cache: false,
-            use_lively_voice: false,
+            use_lively_voice: request.use_lively_voice,
             video_title: request.video_title.clone(),
         }
         .encode();
@@ -288,7 +288,7 @@ impl<T: BinaryTransport> YandexVotClient<T> {
         match response.status {
             0 => Ok(ProviderReply::Failed {
                 translation_id: Some(translation_id),
-                message: "Yandex reported a translation failure".into(),
+                message: response.message.unwrap_or_else(|| "Yandex reported a translation failure".into()),
             }),
             1 | 5 => {
                 let audio_url = response
@@ -309,11 +309,13 @@ impl<T: BinaryTransport> YandexVotClient<T> {
                         translation_id,
                         audio_url,
                         retry_after: Some(DEFAULT_POLL_INTERVAL),
+                        used_lively_voice: response.is_lively_voice,
                     })
                 } else {
                     Ok(ProviderReply::Ready {
                         translation_id,
                         audio_url,
+                        used_lively_voice: response.is_lively_voice,
                     })
                 }
             }
@@ -545,6 +547,11 @@ pub fn upload_audio_requested_video<T: BinaryTransport>(
 pub struct TranslatedAudio {
     pub translation_id: String,
     pub audio_url: String,
+    pub used_lively_voice: bool,
+}
+
+fn should_fallback_to_standard(use_lively_voice: bool, message: &str) -> bool {
+    use_lively_voice && message.to_lowercase().contains("обычная озвучка")
 }
 
 fn wait_cancellable(cancel: &AtomicBool, duration: Duration) -> Result<()> {
@@ -600,13 +607,23 @@ pub fn translate_video_with_audio<T: BinaryTransport>(
             JobState::Ready {
                 translation_id,
                 audio_url,
+                used_lively_voice,
             } => {
                 return Ok(TranslatedAudio {
                     translation_id,
                     audio_url,
+                    used_lively_voice,
                 });
             }
-            JobState::Failed { message, .. } => bail!("{message}"),
+            JobState::Failed { message, .. } => {
+                if should_fallback_to_standard(request.use_lively_voice, &message) {
+                    client.reset_translation();
+                    let mut standard_request = request.clone();
+                    standard_request.use_lively_voice = false;
+                    return translate_video_with_audio(client, &standard_request, cancel, max_polls);
+                }
+                bail!("{message}");
+            }
             JobState::Cancelled => bail!("cancelled"),
             JobState::AudioRequested { translation_id } => {
                 if audio_provided {
@@ -718,6 +735,26 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn live_voice_fallback_is_limited_to_explicit_standard_voice_message() {
+        assert!(should_fallback_to_standard(true, "Live voice unavailable; обычная озвучка доступна"));
+        assert!(!should_fallback_to_standard(false, "обычная озвучка доступна"));
+        assert!(!should_fallback_to_standard(true, "Yandex requires an authenticated session"));
+        assert!(!should_fallback_to_standard(true, "network timeout"));
+    }
+
+    #[test]
+    fn ready_response_propagates_lively_voice_flag() {
+        let mut body = translation_response(1, "translation-live", Some("https://example.invalid/live.mp3"));
+        body.extend_from_slice(&[0x50, 0x01]);
+        let response = proto::decode_translation_response(&body).unwrap();
+        let reply = YandexVotClient::<MockTransport>::reply_from_translation(response).unwrap();
+        assert!(matches!(
+            reply,
+            ProviderReply::Ready { used_lively_voice: true, .. }
+        ));
     }
 
     #[test]
@@ -859,6 +896,7 @@ mod tests {
             duration_secs: 120,
             source_language: None,
             target_language: "ru".into(),
+            use_lively_voice: false,
             video_title: "Offline fixture".into(),
         };
         let mut job = crate::vot::TranslationJob::new();

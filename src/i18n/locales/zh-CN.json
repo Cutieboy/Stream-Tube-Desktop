@@ -934,5 +934,8 @@
   "Audio Booster": "音频增强",
   "Boost amount": "翻译音频增强",
   "Applies to this and future voice-overs": "应用于当前及后续配音",
-  "Settings will apply to the next voice-over": "设置将在下一次配音时生效"
+  "Settings will apply to the next voice-over": "设置将在下一次配音时生效",
+  "Voice style": "配音风格",
+  "Standard Voices": "标准语音",
+  "Live Voices": "实时语音"
 }

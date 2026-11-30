@@ -934,5 +934,8 @@
   "Audio Booster": "Səs gücləndirici",
   "Boost amount": "Tərcümə gücləndirməsi",
   "Applies to this and future voice-overs": "Cari və gələcək səsləndirmələrə tətbiq olunur",
-  "Settings will apply to the next voice-over": "Parametrlər növbəti səsləndirməyə tətbiq olunacaq"
+  "Settings will apply to the next voice-over": "Parametrlər növbəti səsləndirməyə tətbiq olunacaq",
+  "Voice style": "Səs üslubu",
+  "Standard Voices": "Standart səslər",
+  "Live Voices": "Canlı səslər"
 }

@@ -10,13 +10,22 @@ use std::time::Duration;
 
 /// Starts one bounded Yandex VOT job. This synchronous entry point must run
 /// on a blocking worker, never on the GPUI thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranslationAudio {
+    pub audio_url: String,
+    pub used_lively_voice: bool,
+}
+
 pub fn translate_video(
     request: &TranslationRequest,
     cancel: &AtomicBool,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<TranslationAudio> {
     let mut client = provider::YandexVotClient::from_environment()?;
     let translated = provider::translate_video_with_audio(&mut client, request, cancel, 120)?;
-    Ok(translated.audio_url)
+    Ok(TranslationAudio {
+        audio_url: translated.audio_url,
+        used_lively_voice: translated.used_lively_voice,
+    })
 }
 
 #[path = "vot/audio.rs"]
@@ -33,6 +42,7 @@ pub struct TranslationRequest {
     pub duration_secs: u64,
     pub source_language: Option<String>,
     pub target_language: String,
+    pub use_lively_voice: bool,
     pub video_title: String,
 }
 
@@ -81,10 +91,12 @@ pub enum ProviderReply {
         translation_id: String,
         audio_url: String,
         retry_after: Option<Duration>,
+        used_lively_voice: bool,
     },
     Ready {
         translation_id: String,
         audio_url: String,
+        used_lively_voice: bool,
     },
     Failed {
         translation_id: Option<String>,
@@ -131,10 +143,12 @@ pub enum JobState {
         translation_id: String,
         audio_url: String,
         retry_after: Option<Duration>,
+        used_lively_voice: bool,
     },
     Ready {
         translation_id: String,
         audio_url: String,
+        used_lively_voice: bool,
     },
     Failed {
         translation_id: Option<String>,
@@ -277,12 +291,14 @@ impl TranslationJob {
                 translation_id,
                 audio_url,
                 retry_after,
+                used_lively_voice,
             } => (
                 Some(translation_id.clone()),
                 JobState::Partial {
                     translation_id,
                     audio_url,
                     retry_after,
+                    used_lively_voice,
                 },
                 matches!(
                     self.state,
@@ -292,11 +308,13 @@ impl TranslationJob {
             ProviderReply::Ready {
                 translation_id,
                 audio_url,
+                used_lively_voice,
             } => (
                 Some(translation_id.clone()),
                 JobState::Ready {
                     translation_id,
                     audio_url,
+                    used_lively_voice,
                 },
                 matches!(
                     self.state,
@@ -484,6 +502,7 @@ mod tests {
             duration_secs: 120,
             source_language: None,
             target_language: "ru".into(),
+            use_lively_voice: false,
             video_title: "Offline fixture".into(),
         }
     }
@@ -526,10 +545,12 @@ mod tests {
                 translation_id: id.clone(),
                 audio_url: "https://example.invalid/partial.mp3".into(),
                 retry_after: Some(Duration::from_secs(10)),
+                used_lively_voice: false,
             },
             ProviderReply::Ready {
                 translation_id: id.clone(),
                 audio_url: "https://example.invalid/final.mp3".into(),
+                used_lively_voice: false,
             },
         ]);
 
@@ -666,6 +687,7 @@ mod tests {
             job.apply_reply(ProviderReply::Ready {
                 translation_id: "translation-2".into(),
                 audio_url: "https://example.invalid/audio.mp3".into(),
+                used_lively_voice: false,
             }),
             Err(TransitionError::TranslationIdChanged)
         );

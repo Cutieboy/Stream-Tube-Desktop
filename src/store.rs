@@ -160,6 +160,8 @@ pub struct Settings {
     pub always_show_tab_bar: bool,
     // Native voice-over mixer
     pub vot_mixer: VotMixerSettings,
+    /// Request Yandex Live Voices instead of Standard Voices for new translations.
+    pub vot_use_lively_voice: bool,
 }
 
 impl Default for Settings {
@@ -282,6 +284,7 @@ impl Default for Settings {
             original_audio: true,
             hover_preview: true,
             vot_mixer: VotMixerSettings::default(),
+            vot_use_lively_voice: false,
         }
     }
 }
