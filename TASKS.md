@@ -20,7 +20,9 @@
 1. Получить наблюдение из пользовательского запуска: состояние строки VOT (Detecting / Sending / Voice-over active / отсутствие строки), toast/ошибка и фактическое состояние плеера для `XSVMmPcnjBQ`.
 2. Если VOT запускается, снять безопасную диагностику реального `mpv.tracks()` до/после добавления дорожки: ID, type, language, selected, external; URL и query не логировать.
 3. Сопоставить `original_audio_id`, translation track ID и значения `vot_mixer` с фактическим `lavfi-complex`; проверить аудиовывод на WASAPI. Не менять настройки и не устанавливать новый EXE без отдельного согласования.
-4. Только после локализации причины вносить fix, тестировать, собирать и отдельно согласовывать установку.## Актуальный checkpoint — 2026-11-29 (upstream 1.0.2 + Native VOT mixer)
+4. Только после локализации причины вносить fix, тестировать, собирать и отдельно согласовывать установку.
+
+## Актуальный checkpoint — 2026-11-29 (upstream 1.0.2 + Native VOT mixer)
 
 - Текущая интеграционная рабочая копия: `D:\Develop\Stream-Tube-Desktop-integration`, ветка `integration/upstream-1.0.2`. Основа — опубликованная ветка форка `feature/native-vot` на `2724297f0b362a5a0796dfea9d40a2a3d2136f72`; upstream `main` — `59fad98695499f17f79081d7250c6b6a15431f63`.
 - Upstream v1.0.2 интегрирован в форк; конфликтующие изменения `controller.rs` и `view.rs` разрешены на уровне отдельных hunks, не заменой файлов целиком. В общих ключах локалей приоритет у свежих upstream-переводов; VOT-only ключи сохранены. README сохраняет русскоязычную идентичность форка.
@@ -197,7 +199,9 @@
 - [CONFIRMED] Public README updated in both fork branches in Russian. It explains the fork is independent/unofficial, summarizes Native VOT differences, states that the mixer is planned/not implemented, and discloses Yandex video URL/metadata and conditional source-audio processing. Default main README blob SHA `e41ff03f4187719d9454c0e42d4c0c298738ee55`; feature README blob SHA `9cfb86d43385933ebf18b3c16a67150314a16cf0`.
 - [PENDING MANUAL GITHUB SETTING] Repository short Description field is still in English: `Native YouTube client for Windows in Rust, with SponsorBlock, DeArrow and Return YouTube Dislike built in`. GitHub connector exposes repository metadata read but no update-repository-description action. Suggested Russian Description: `Русскоязычный форк Stream Tube для Windows и Linux: нативный клиент YouTube на Rust/GPUI с SponsorBlock, DeArrow и Return YouTube Dislike. В экспериментальной ветке — автоматическая русская AI-озвучка (Yandex Native VOT); микшер озвучки в разработке.`
 - [CONFIRMED] Five project continuity docs and `docs/superpowers/` mixer spec/plan remain uncommitted in the local working tree. Preserve them; do not use broad Git staging. No mixer implementation has started.
-- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.## 2026-11-29 follow-up — Native VOT playback defects
+- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.
+
+## 2026-11-29 follow-up — Native VOT playback defects
 
 - [x] Reproduce active VOT `loadfile replace` failure on pinned libmpv with local fixture.
 - [x] Verify cleanup-first replacement succeeds on pinned libmpv.
@@ -260,3 +264,7 @@
 - Validation: `cargo check --locked --features native-vot` PASS; serial tests **174 passed / 0 failed / 38 ignored**; `cargo check --locked --no-default-features` PASS; release build PASS; `git diff --check` PASS.
 - Installed diagnostic EXE SHA-256 `14CC683FFBAB10B52536641978698F9C39F579AD585596EC704813AA96F360F8`, 43,630,592 bytes. Backup of prior binary: `D:\Programs\_Backups\Stream-Tube_2026-11-29_diag2-preinstall_2026-11-29_21-27-01\streamtube.exe`.
 - Next: real user test on `XSVMmPcnjBQ`, including Audio only ON/OFF once; inspect appended persistent log before changing playback code.
+
+## 2026-11-30 — Markdown formatting cleanup
+- [x] Fix malformed heading boundaries where headings were concatenated to preceding list items in `TASKS.md`, `CURRENT_STATUS.md`, and `CHANGELOG.md`.
+- [x] Complete whole-repository scan of Markdown files and confirm clean heading syntax.

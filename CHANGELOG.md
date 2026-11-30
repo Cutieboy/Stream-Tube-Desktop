@@ -280,7 +280,9 @@ Next: test audible local playback through a real audio output device, then pause
 - [CONFIRMED] Public README updated in both fork branches in Russian. It explains the fork is independent/unofficial, summarizes Native VOT differences, states that the mixer is planned/not implemented, and discloses Yandex video URL/metadata and conditional source-audio processing. Default main README blob SHA `e41ff03f4187719d9454c0e42d4c0c298738ee55`; feature README blob SHA `9cfb86d43385933ebf18b3c16a67150314a16cf0`.
 - [PENDING MANUAL GITHUB SETTING] Repository short Description field is still in English: `Native YouTube client for Windows in Rust, with SponsorBlock, DeArrow and Return YouTube Dislike built in`. GitHub connector exposes repository metadata read but no update-repository-description action. Suggested Russian Description: `Русскоязычный форк Stream Tube для Windows и Linux: нативный клиент YouTube на Rust/GPUI с SponsorBlock, DeArrow и Return YouTube Dislike. В экспериментальной ветке — автоматическая русская AI-озвучка (Yandex Native VOT); микшер озвучки в разработке.`
 - [CONFIRMED] Five project continuity docs and `docs/superpowers/` mixer spec/plan remain uncommitted in the local working tree. Preserve them; do not use broad Git staging. No mixer implementation has started.
-- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.## 2026-11-29 — Native VOT reload and mixer diagnostics
+- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.
+
+## 2026-11-29 — Native VOT reload and mixer diagnostics
 
 - Fixed the reload lifecycle path to wait for cancellation, VOT job completion, acknowledged graph/track cleanup and original audio selection before replacing the current stream. Applies to quality/audio/decoder reload paths which use `load_current()`.
 - Mixer graph updates now wait for mpv acknowledgement asynchronously and reject stale completion handling by revision.
@@ -323,3 +325,8 @@ Next: test audible local playback through a real audio output device, then pause
 ### Fixed — 2026-11-29
 - Voice-style changes now restart the active native VOT translation instead of silently changing only the next request preference.
 - Preserve and log Yandex's actual Live Voices/Standard Voices result separately from the requested mode.
+
+## 2026-11-30 — Markdown formatting cleanup
+
+- Fixed malformed heading boundaries where Markdown headings were concatenated directly to preceding list items or text in `TASKS.md`, `CURRENT_STATUS.md`, and `CHANGELOG.md`.
+- Verified repository-wide Markdown structure with an automated scan; confirmed zero remaining concatenated heading defects.

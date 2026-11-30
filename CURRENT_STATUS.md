@@ -20,7 +20,9 @@
 1. Получить наблюдение из пользовательского запуска: состояние строки VOT (Detecting / Sending / Voice-over active / отсутствие строки), toast/ошибка и фактическое состояние плеера для `XSVMmPcnjBQ`.
 2. Если VOT запускается, снять безопасную диагностику реального `mpv.tracks()` до/после добавления дорожки: ID, type, language, selected, external; URL и query не логировать.
 3. Сопоставить `original_audio_id`, translation track ID и значения `vot_mixer` с фактическим `lavfi-complex`; проверить аудиовывод на WASAPI. Не менять настройки и не устанавливать новый EXE без отдельного согласования.
-4. Только после локализации причины вносить fix, тестировать, собирать и отдельно согласовывать установку.## Актуальный checkpoint — 2026-11-29 (upstream 1.0.2 + Native VOT mixer)
+4. Только после локализации причины вносить fix, тестировать, собирать и отдельно согласовывать установку.
+
+## Актуальный checkpoint — 2026-11-29 (upstream 1.0.2 + Native VOT mixer)
 
 - Текущая интеграционная рабочая копия: `D:\Develop\Stream-Tube-Desktop-integration`, ветка `integration/upstream-1.0.2`. Основа — опубликованная ветка форка `feature/native-vot` на `2724297f0b362a5a0796dfea9d40a2a3d2136f72`; upstream `main` — `59fad98695499f17f79081d7250c6b6a15431f63`.
 - Upstream v1.0.2 интегрирован в форк; конфликтующие изменения `controller.rs` и `view.rs` разрешены на уровне отдельных hunks, не заменой файлов целиком. В общих ключах локалей приоритет у свежих upstream-переводов; VOT-only ключи сохранены. README сохраняет русскоязычную идентичность форка.
@@ -203,7 +205,9 @@ The manual mpv tests use local generated WAV/MP4 fixtures. The yt-dlp smoke test
 - [CONFIRMED] Public README updated in both fork branches in Russian. It explains the fork is independent/unofficial, summarizes Native VOT differences, states that the mixer is planned/not implemented, and discloses Yandex video URL/metadata and conditional source-audio processing. Default main README blob SHA `e41ff03f4187719d9454c0e42d4c0c298738ee55`; feature README blob SHA `9cfb86d43385933ebf18b3c16a67150314a16cf0`.
 - [PENDING MANUAL GITHUB SETTING] Repository short Description field is still in English: `Native YouTube client for Windows in Rust, with SponsorBlock, DeArrow and Return YouTube Dislike built in`. GitHub connector exposes repository metadata read but no update-repository-description action. Suggested Russian Description: `Русскоязычный форк Stream Tube для Windows и Linux: нативный клиент YouTube на Rust/GPUI с SponsorBlock, DeArrow и Return YouTube Dislike. В экспериментальной ветке — автоматическая русская AI-озвучка (Yandex Native VOT); микшер озвучки в разработке.`
 - [CONFIRMED] Five project continuity docs and `docs/superpowers/` mixer spec/plan remain uncommitted in the local working tree. Preserve them; do not use broad Git staging. No mixer implementation has started.
-- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.## Checkpoint 2026-11-29 — VOT reload follow-up
+- [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.
+
+## Checkpoint 2026-11-29 — VOT reload follow-up
 
 - Reproduced quality-switch failure on pinned libmpv: active VOT graph + external track followed by `loadfile replace` yields `loading failed` on generated local WAV.
 - Verified cleanup-first sequence passes: await graph reset + external track removal + restore original `aid`, then replace file.
@@ -292,3 +296,7 @@ The manual mpv tests use local generated WAV/MP4 fixtures. The yt-dlp smoke test
 - Not yet validated: audible Live Voices output and long-run A/V sync after mixer graph changes. The mixer still reapplies `lavfi-complex`; no claim that Smart Mix drift is fixed until playback testing confirms it.
 
 - Release build installed to `D:\Programs\Stream Tube\streamtube.exe` on 2026-11-29 22:34; SHA256 `A8DA42BBD4659C0BC88D7D7161491733164C08D57365E065E4D6D623B4367F45`, size 43,575,808 bytes. Previous installed executable backed up at `D:\Programs\_Backups\Stream-Tube_2026-11-29_voice-switch-fix_2026-11-29_22-34-12\streamtube.exe`. App launched successfully (PID 34876 at launch).
+
+## 2026-11-30 — Markdown formatting cleanup
+- Fixed malformed heading boundaries where Markdown headings were concatenated directly to preceding text/items in `TASKS.md`, `CURRENT_STATUS.md`, and `CHANGELOG.md`.
+- Completed full repository scan of all Markdown files to confirm proper heading separation and zero remaining concatenated boundaries.
