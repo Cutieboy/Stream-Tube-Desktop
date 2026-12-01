@@ -585,3 +585,35 @@ Installation completed 2026-11-29 22:34: release binary from this worktree copie
 
 ## 2026-11-30 — Markdown formatting cleanup
 Fixed malformed heading boundaries where headings were concatenated to preceding list items or text in `TASKS.md`, `CURRENT_STATUS.md`, and `CHANGELOG.md`. Completed repository-wide scan verifying all Markdown files have proper heading separation and zero remaining concatenated boundaries.
+
+## 2026-12-01 — VOT failed-response translation_id handling fix
+- `playback-diagnostics.log` showed `lively_voice=true` failing with `Возникла ошибка при переводе, попробуйте позже` and `VOT translation response omitted its translation ID`.
+- Fixed `src/vot/provider.rs` so `status == 0` responses with empty `translation_id` are not rejected before `reply_from_translation`, preserving Yandex's error message and `should_fallback_to_standard` evaluation.
+- Added `failed_response_without_translation_id_preserves_message`; full serial tests PASS (175/0/38); release build PASS (`5419BB9A638137FED56D62CC9DE0022590F3C8E130F9260F35428B6CDFCBB314`).
+- Installed to `D:\Programs\Stream Tube\streamtube.exe` (backup in `D:\Programs\_Backups\Stream-Tube_2026-12-01_provider-error-fix\streamtube.exe`); launch verified (PID 51328).
+- Note: `src/player/controller.rs` still has the prior uncommitted mixer scheduling changes from the 2026-11-30 checkpoint.
+
+
+## 2026-11-30 — Mixer scheduling / responsiveness checkpoint
+
+### Current implementation
+
+- Worktree: `D:\Develop\Stream-Tube-Desktop-integration`, branch `integration/upstream-1.0.2`, base HEAD before this change `b4c159e45263583e016693585799875189080421`.
+- Only source file modified in this checkpoint: `src/player/controller.rs`.
+- Slider Change events now update preview only; Release applies the mpv graph once.
+- Mixer graph command is enqueued under `vot_graph_lock`, but the 5-second acknowledgement wait occurs after releasing the lock. This prevents a pending graph reply from holding the lock while the UI attempts cancellation.
+- Cancellation and safe reload increment `vot_mixer_revision`; safe reload no longer takes `vot_graph_lock` on the GPUI thread.
+- The cancellation path still briefly takes the graph lock to enqueue cleanup commands. The lock is no longer held by ordinary mixer updates while awaiting mpv.
+- No `amix` duration/dropout change, no `aresample=async`, no Yandex request, no source-audio upload, no application install, no commit/push/PR.
+
+### Evidence and limitations
+
+- mpv source at commit `6a981983120a7008d206bfd754837749ab8ea128`: changed `lavfi-complex` graph text can trigger `issue_refresh_seek(MPSEEK_EXACT)`. FFmpeg `amix` derives output PTS from input 0 and mixes other inputs from sample FIFOs. These make graph replacement a credible risk, not a proven root cause for this app.
+- The synthetic pinned-libmpv A/V fixture passed with max absolute A/V sync 33.3 ms, but it does not exercise active graph replacement or the real YouTube/Yandex path.
+- The pinned-libmpv local external-track mix/cleanup fixture passed. The full suite passed 174/0/38 ignored; focused VOT controller tests passed; cargo check, release build and git diff check passed.
+- Candidate EXE: `target/release/streamtube.exe`, 43,576,320 bytes, SHA-256 `B89EFD8E38CDE10B3BE90AC82C884C6EB15303A80A2EB5016966E781F4ECE639`. Not installed.
+- Installed EXE was observed as SHA-256 `58CADB127EBF70E3E15E4D0FB75EAF02E2E7A8EB2330360C29D6E94924D4A77B`, 43,575,808 bytes, last-write 2026-11-30 17:04. Its provenance is unknown; do not overwrite it.
+
+### Next action
+
+Obtain explicit user approval for a new Yandex request using the exact test video `XSVMmPcnjBQ` and for conditional source-audio upload if Yandex returns `AUDIO_REQUESTED`. Then run one controlled playback, inspect the sanitized diagnostics and decide whether a timestamp-alignment change is justified. Until then, preserve both worktrees; primary `feature/native-vot` remains 23 dirty/untracked entries and 10 commits behind origin.

@@ -330,3 +330,19 @@ Next: test audible local playback through a real audio output device, then pause
 
 - Fixed malformed heading boundaries where Markdown headings were concatenated directly to preceding list items or text in `TASKS.md`, `CURRENT_STATUS.md`, and `CHANGELOG.md`.
 - Verified repository-wide Markdown structure with an automated scan; confirmed zero remaining concatenated heading defects.
+
+## 2026-11-30 — Mixer update scheduling / GPUI responsiveness
+
+- Slider `Change` now updates preview only; the mpv graph is applied on `Release`.
+- `apply_vot_mixer_settings()` holds `vot_graph_lock` only while validating and enqueueing the graph command, then waits for mpv acknowledgement after releasing the lock.
+- Cancellation and safe reload increment the mixer revision to invalidate stale requests; safe reload no longer acquires the graph lock on the GPUI thread.
+- No production `amix` EOF behavior or `aresample` timestamp compensation was changed. Real playback A/V-sync root cause remains unconfirmed.
+- Validation: full serial suite 174/0/38 ignored; focused controller tests PASS; pinned libmpv synthetic A/V and mix/cleanup fixtures PASS; `cargo check --locked`, release build and `git diff --check` PASS.
+- Candidate release artifact: 43,576,320 bytes; SHA-256 `B89EFD8E38CDE10B3BE90AC82C884C6EB15303A80A2EB5016966E781F4ECE639`; not installed.
+
+## 2026-12-01 — VOT failed-response translation_id handling fix
+
+- Fixed `YandexVotClient::request_translation` / `reply_from_translation` in `src/vot/provider.rs` so `status == 0` (failed) responses with an empty `translation_id` no longer bail early with `VOT translation response omitted its translation ID`.
+- Preserves Yandex's actual error message and allows `should_fallback_to_standard` to evaluate ordinary-voice fallback messages when `translation_id` is omitted.
+- Added regression test `failed_response_without_translation_id_preserves_message`.
+- Verified with `cargo test --locked --features native-vot -- --test-threads=1` (175 passed, 0 failed, 38 ignored) and `cargo build --locked --release --features native-vot` (SHA-256 `5419BB9A638137FED56D62CC9DE0022590F3C8E130F9260F35428B6CDFCBB314`).

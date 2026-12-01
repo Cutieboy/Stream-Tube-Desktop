@@ -272,7 +272,7 @@ impl<T: BinaryTransport> YandexVotClient<T> {
 
         let decoded = proto::decode_translation_response(&response.body)
             .context("invalid VOT translation response")?;
-        if decoded.translation_id.is_empty() {
+        if decoded.status != 0 && decoded.translation_id.is_empty() {
             bail!("VOT translation response omitted its translation ID");
         }
         Ok(decoded)
@@ -287,7 +287,7 @@ impl<T: BinaryTransport> YandexVotClient<T> {
 
         match response.status {
             0 => Ok(ProviderReply::Failed {
-                translation_id: Some(translation_id),
+                translation_id: (!translation_id.is_empty()).then_some(translation_id),
                 message: response.message.unwrap_or_else(|| "Yandex reported a translation failure".into()),
             }),
             1 | 5 => {
@@ -735,6 +735,24 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn failed_response_without_translation_id_preserves_message() {
+        let mut body = translation_response(0, "", None);
+        let msg = "Возникла ошибка при переводе, попробуйте позже".as_bytes();
+        body.push(0x4A); // field 9 (message), wire type 2 (length-delimited)
+        body.push(msg.len() as u8);
+        body.extend_from_slice(msg);
+        let response = proto::decode_translation_response(&body).unwrap();
+        let reply = YandexVotClient::<MockTransport>::reply_from_translation(response).unwrap();
+        assert!(matches!(
+            reply,
+            ProviderReply::Failed {
+                translation_id: None,
+                ref message,
+            } if message == "Возникла ошибка при переводе, попробуйте позже"
+        ));
     }
 
     #[test]

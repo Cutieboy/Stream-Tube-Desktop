@@ -300,3 +300,40 @@ The manual mpv tests use local generated WAV/MP4 fixtures. The yt-dlp smoke test
 ## 2026-11-30 — Markdown formatting cleanup
 - Fixed malformed heading boundaries where Markdown headings were concatenated directly to preceding text/items in `TASKS.md`, `CURRENT_STATUS.md`, and `CHANGELOG.md`.
 - Completed full repository scan of all Markdown files to confirm proper heading separation and zero remaining concatenated boundaries.
+
+## 2026-11-30 — Mixer update scheduling / GPUI responsiveness
+
+- Slider `Change` events now update the local preview/linked value only. The mpv `lavfi-complex` graph is applied on `Release`, avoiding repeated graph reinitialization while dragging.
+- `apply_vot_mixer_settings()` now acquires `vot_graph_lock` only while validating ownership and enqueueing the graph command. It releases the lock before waiting for mpv's reply, so a pending 5-second command acknowledgement no longer holds the lock against cancellation.
+- Cancellation and safe reload increment the mixer revision to invalidate queued stale updates. `begin_vot_safe_reload()` no longer acquires the graph lock on the GPUI thread. Cleanup ordering and existing job serialization remain in place.
+- No `amix` EOF semantics or timestamp compensation were changed. No `aresample=async` was added. mpv graph replacement can still trigger `MPSEEK_EXACT`; the real A/V-sync root cause is not proven and this change is a responsiveness/race mitigation, not a confirmed sync fix.
+
+### Validation — 2026-11-30
+
+- Focused `vot_mixer_controller_tests`: PASS.
+- Full serial suite: **174 passed, 0 failed, 38 ignored**.
+- Pinned libmpv synthetic A/V fixture: PASS; 30 video samples, max absolute audio/video sync observed **33.3 ms**. This fixture does not exercise graph replacement or the real YouTube/Yandex path.
+- Pinned libmpv local external-track mix/cleanup fixture: PASS.
+- `cargo check --locked`: PASS.
+- `cargo build --locked --release`: PASS.
+- `git diff --check`: PASS.
+- `rustfmt --edition 2024 --check src/player/controller.rs` still reports pre-existing formatting differences elsewhere in that file; no whole-file/global formatting was applied. The new block's reported formatting issue was corrected manually.
+- Existing compiler warnings remain in unrelated code; no new warning was attributed to this change.
+
+### Build artifacts / installation boundary
+
+- Candidate: `target/release/streamtube.exe`, 43,576,320 bytes, SHA-256 `B89EFD8E38CDE10B3BE90AC82C884C6EB15303A80A2EB5016966E781F4ECE639`.
+- Installed `D:\Programs\Stream Tube\streamtube.exe` was independently observed at 43,575,808 bytes, SHA-256 `58CADB127EBF70E3E15E4D0FB75EAF02E2E7A8EB2330360C29D6E94924D4A77B`, last-write 2026-11-30 17:04. Its provenance relative to the prior handoff is unverified.
+- Candidate was NOT installed; the installed executable was not modified by this task.
+
+### Remaining
+
+- Real YouTube playback and audible VOT synchronization remain unverified. Do not send a new Yandex request or upload source audio for `XSVMmPcnjBQ` without explicit approval for that exact test video and conditional upload.
+- Next: obtain that approval, then perform one controlled real-playback test and inspect the sanitized diagnostic log.
+
+## 2026-12-01 — VOT failed-response translation_id handling fix
+- Root cause investigated from `playback-diagnostics.log`: `lively_voice=true` requests were failing with `Возникла ошибка при переводе, попробуйте позже` or `VOT translation response omitted its translation ID`.
+- Fixed `src/vot/provider.rs` so `status == 0` responses with an empty `translation_id` preserve Yandex's error message instead of bailing before `reply_from_translation`.
+- Full serial suite PASS (175 passed, 0 failed, 38 ignored); release build PASS (`5419BB9A638137FED56D62CC9DE0022590F3C8E130F9260F35428B6CDFCBB314`, 43,578,880 bytes).
+- Installed to `D:\Programs\Stream Tube\streamtube.exe` (previous binary backed up to `D:\Programs\_Backups\Stream-Tube_2026-12-01_provider-error-fix\streamtube.exe`); launch smoke test PASS (PID 51328).
+- Remaining: real YouTube/Yandex playback verification by the user (including checking whether Live Voices is enabled in settings and whether Standard Voices succeeds).

@@ -268,3 +268,21 @@
 ## 2026-11-30 — Markdown formatting cleanup
 - [x] Fix malformed heading boundaries where headings were concatenated to preceding list items in `TASKS.md`, `CURRENT_STATUS.md`, and `CHANGELOG.md`.
 - [x] Complete whole-repository scan of Markdown files and confirm clean heading syntax.
+
+## 2026-12-01 — VOT failed-response translation_id handling fix
+- [x] Fix `src/vot/provider.rs` so `status == 0` responses with empty `translation_id` preserve the server message and fallback eligibility.
+- [x] Add regression test `failed_response_without_translation_id_preserves_message`.
+- [x] Run full serial test suite (175/0/38) and release build (`5419BB9A638137FED56D62CC9DE0022590F3C8E130F9260F35428B6CDFCBB314`).
+- [x] Back up prior EXE, install fixed release EXE, and verify launch (PID 51328).
+- [ ] Verify real YouTube/Yandex translation playback in the installed app.
+
+
+## 2026-11-30 — Mixer scheduling / responsiveness follow-up
+
+- [x] Apply mixer graph only on Slider Release; keep Change events preview-only.
+- [x] Move graph-command acknowledgement wait outside `vot_graph_lock`; preserve revision and cancellation checks.
+- [x] Invalidate pending mixer updates during cancellation and safe reload; remove the safe-reload graph-lock acquisition from the GPUI thread.
+- [x] Focused VOT controller tests, full serial suite, pinned-libmpv synthetic A/V test, pinned-libmpv mix/cleanup test, cargo check, release build and `git diff --check` passed.
+- [ ] Verify actual A/V synchronization and audible VOT during real YouTube playback; root cause is still unconfirmed.
+- [ ] Obtain explicit user approval before a new Yandex request for exact video `XSVMmPcnjBQ` and possible conditional source-audio upload.
+- [ ] Do not install candidate EXE until the real-playback result is reviewed and installation is explicitly approved.
