@@ -337,3 +337,9 @@ The manual mpv tests use local generated WAV/MP4 fixtures. The yt-dlp smoke test
 - Full serial suite PASS (175 passed, 0 failed, 38 ignored); release build PASS (`5419BB9A638137FED56D62CC9DE0022590F3C8E130F9260F35428B6CDFCBB314`, 43,578,880 bytes).
 - Installed to `D:\Programs\Stream Tube\streamtube.exe` (previous binary backed up to `D:\Programs\_Backups\Stream-Tube_2026-12-01_provider-error-fix\streamtube.exe`); launch smoke test PASS (PID 51328).
 - Remaining: real YouTube/Yandex playback verification by the user (including checking whether Live Voices is enabled in settings and whether Standard Voices succeeds).
+
+## 2026-12-01 — Upstream v1.0.3 integration
+- Merged official upstream `v1.0.3` (`b8d90756bdae746beab42f2589f218772f0f13b7`) into `integration/upstream-1.0.2` (merge commit `16863e4`).
+- Backup branch: `backup/pre-1.0.3-2026-12-01` (`a73f434`).
+- Preserved all Native VOT, Live Voices, Smart Mix, `vot_reload_retry`, and diagnostic instrumentation.
+- Full serial test suite PASS: **185 passed, 0 failed, 39 ignored**.

@@ -617,3 +617,8 @@ Fixed malformed heading boundaries where headings were concatenated to preceding
 ### Next action
 
 Obtain explicit user approval for a new Yandex request using the exact test video `XSVMmPcnjBQ` and for conditional source-audio upload if Yandex returns `AUDIO_REQUESTED`. Then run one controlled playback, inspect the sanitized diagnostics and decide whether a timestamp-alignment change is justified. Until then, preserve both worktrees; primary `feature/native-vot` remains 23 dirty/untracked entries and 10 commits behind origin.
+
+## 2026-12-01 — Upstream v1.0.3 integration
+- Merged official upstream `v1.0.3` (`b8d90756bdae746beab42f2589f218772f0f13b7`) into `integration/upstream-1.0.2` at commit `16863e4`.
+- Backup branch `backup/pre-1.0.3-2026-12-01` points to `a73f434`.
+- All Native VOT, Live Voices, Smart Mix, and `vot_reload_retry` features are preserved; full serial suite passed **185/0/39**.

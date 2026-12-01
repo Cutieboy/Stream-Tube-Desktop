@@ -286,3 +286,9 @@
 - [ ] Verify actual A/V synchronization and audible VOT during real YouTube playback; root cause is still unconfirmed.
 - [ ] Obtain explicit user approval before a new Yandex request for exact video `XSVMmPcnjBQ` and possible conditional source-audio upload.
 - [ ] Do not install candidate EXE until the real-playback result is reviewed and installation is explicitly approved.
+
+## 2026-12-01 — Upstream v1.0.3 integration
+- [x] Verify official `v1.0.3` tag (`b8d90756bdae746beab42f2589f218772f0f13b7`) and create backup branch `backup/pre-1.0.3-2026-12-01`.
+- [x] Merge `v1.0.3` into `integration/upstream-1.0.2` (`16863e4`), resolving `README.md` and `src/player/controller.rs` conflicts while preserving all Native VOT and `vot_reload_retry` logic.
+- [x] Run full serial test suite (**185 passed, 0 failed, 39 ignored**).
+- [ ] Build release binary on `v1.0.3` baseline and investigate translated audio network error.

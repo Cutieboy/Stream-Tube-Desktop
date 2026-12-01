@@ -346,3 +346,10 @@ Next: test audible local playback through a real audio output device, then pause
 - Preserves Yandex's actual error message and allows `should_fallback_to_standard` to evaluate ordinary-voice fallback messages when `translation_id` is omitted.
 - Added regression test `failed_response_without_translation_id_preserves_message`.
 - Verified with `cargo test --locked --features native-vot -- --test-threads=1` (175 passed, 0 failed, 38 ignored) and `cargo build --locked --release --features native-vot` (SHA-256 `5419BB9A638137FED56D62CC9DE0022590F3C8E130F9260F35428B6CDFCBB314`).
+
+## 2026-12-01 — Upstream v1.0.3 integration
+
+- Merged official upstream tag `v1.0.3` (`b8d90756bdae746beab42f2589f218772f0f13b7`, `Merge pull request #376 from Avaneesh-Inamdar/fixes-1.0.3`) into `integration/upstream-1.0.2` (merge commit `16863e4`).
+- Backup branch created before merge: `backup/pre-1.0.3-2026-12-01` at `a73f434`.
+- Resolved conflicts in `README.md` (kept Russian fork README) and `src/player/controller.rs` (integrated `video_visible()`, `window_hidden`, `history_enabled`, and `0.08` ambient threshold while preserving all Native VOT, Live Voices, Smart Mix, `vot_reload_retry`, and `playback_diag!` code).
+- Full serial test suite PASS: **185 passed, 0 failed, 39 ignored**.
