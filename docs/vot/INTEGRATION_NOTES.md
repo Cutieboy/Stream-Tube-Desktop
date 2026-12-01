@@ -441,3 +441,12 @@ On 2026-11-27, the current public `FOSWLY/vot.js` source was inspected:
 - [PENDING MANUAL GITHUB SETTING] Repository short Description field is still in English: `Native YouTube client for Windows in Rust, with SponsorBlock, DeArrow and Return YouTube Dislike built in`. GitHub connector exposes repository metadata read but no update-repository-description action. Suggested Russian Description: `Русскоязычный форк Stream Tube для Windows и Linux: нативный клиент YouTube на Rust/GPUI с SponsorBlock, DeArrow и Return YouTube Dislike. В экспериментальной ветке — автоматическая русская AI-озвучка (Yandex Native VOT); микшер озвучки в разработке.`
 - [CONFIRMED] Five project continuity docs and `docs/superpowers/` mixer spec/plan remain uncommitted in the local working tree. Preserve them; do not use broad Git staging. No mixer implementation has started.
 - [NEXT] Manually edit repository About → Description using the proposed Russian text. Then continue approved Native VOT mixer plan on top of v1.0.1; plan path `docs/superpowers/plans/2026-11-28-native-vot-audio-mixer.md`.
+
+## 2026-11-30 — Mixer graph update scheduling
+
+- The mixer UI now treats Slider Change as preview-only and applies the graph on Release. This reduces graph replacement to one request per completed adjustment.
+- `apply_vot_mixer_settings()` serializes graph command enqueueing under `vot_graph_lock`, releases the lock, then awaits mpv acknowledgement. Do not move the acknowledgement wait back inside the lock or onto the GPUI thread.
+- Cancellation and safe reload increment the mixer revision so pending requests cannot publish stale state. Safe reload invalidates the video on the UI thread without waiting for the graph lock.
+- mpv's `lavfi-complex` graph replacement can request an exact refresh seek. FFmpeg `amix` uses input 0's PTS for output while other inputs are mixed from sample FIFOs. This is a plausible synchronization hazard, but the synthetic fixture has not reproduced the user's real-stream drift.
+- Do not add `aresample=async`, alter `amix` EOF behavior, or claim A/V sync fixed without a controlled test. The pinned-libmpv synthetic A/V fixture reported max absolute A/V sync 33.3 ms but did not exercise graph replacement or Yandex.
+- Candidate release build is available in `target/release/streamtube.exe`; it was not installed. The installed EXE hash differs and must be preserved until its provenance and the real playback result are reviewed.

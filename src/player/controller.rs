@@ -172,6 +172,8 @@ pub struct Player {
     vot_mixer_preview: Option<VotMixerSettings>,
     #[cfg(feature = "native-vot")]
     vot_mixer_revision: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(feature = "native-vot")]
+    vot_reload_retry: Option<(String, u64)>,
 }
 
 impl EventEmitter<PlayerEvent> for Player {}
@@ -367,6 +369,8 @@ impl Player {
             vot_mixer_preview: None,
             #[cfg(feature = "native-vot")]
             vot_mixer_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(feature = "native-vot")]
+            vot_reload_retry: None,
         }
         .with_cx(cx)
     }
@@ -1234,6 +1238,27 @@ impl Player {
         let Some(video) = self.video.clone() else {
             return;
         };
+        if let Some((retry_video_id, retry_serial)) = self.vot_reload_retry.take() {
+            if retry_video_id == video.id && retry_serial == self.load_serial {
+                playback_diag!(
+                    "[vot-diag] reload_playback_ready video_id={} load_serial={}",
+                    video.id,
+                    self.load_serial
+                );
+                playback_diag!("[vot-diag] reload_retry started=true");
+                self.vot_auto_attempted_video_id = Some(video.id.clone());
+                self.start_vot_translation(&video.id, cx);
+                return;
+            } else {
+                playback_diag!(
+                    "[vot-diag] reload_retry skipped reason=stale_video_or_serial expected_video={} actual_video={} expected_serial={} actual_serial={}",
+                    retry_video_id,
+                    video.id,
+                    retry_serial,
+                    self.load_serial
+                );
+            }
+        }
         if self.vot_auto_attempted_video_id.as_deref() == Some(video.id.as_str()) {
             return;
         }
@@ -1325,102 +1350,120 @@ impl Player {
             store::update_settings(|stored| stored.vot_mixer = settings);
         }
 
-        // The graph command is serialized with initial VOT graph creation and
-        // cancellation. No command is queued unless this job still owns both tracks.
-        let _graph_guard = self
-            .vot_graph_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let cancelled = self
-            .vot_cancel
-            .as_ref()
-            .is_none_or(|token| token.load(Ordering::SeqCst));
-        let translated_audio_id = *self
-            .vot_track_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let graph_ids = active_vot_graph_ids(
-            cancelled,
-            self.video.as_ref().map(|video| video.id.as_str()),
-            self.vot_video_id.as_deref(),
-            self.vot_original_audio_id,
-            translated_audio_id,
-        );
+        // Slider Change events update only the preview. Rebuilding lavfi-complex
+        // can trigger an exact refresh seek in mpv, so apply once on Release.
+        if !persist {
+            cx.notify();
+            return;
+        }
 
-        if let (Some(mpv), Some((original_audio_id, translated_audio_id))) = (&self.mpv, graph_ids)
-        {
-            let revision = self
-                .vot_mixer_revision
-                .fetch_add(1, Ordering::SeqCst)
-                + 1;
-            let mixer_revision = self.vot_mixer_revision.clone();
-            let mixer_revision_for_apply = mixer_revision.clone();
-            let mpv = mpv.clone();
-            let graph = settings.graph_config();
-            let video_id = self.vot_video_id.clone();
-            let graph_lock = self.vot_graph_lock.clone();
-            let _ = cx.spawn(async move |this, cx| {
-                let result = blocking(move || -> anyhow::Result<Option<Vec<super::mpv::MpvTrack>>> {
+        let (Some(mpv), Some(job_video_id), Some(original_audio_id)) = (
+            self.mpv.clone(),
+            self.vot_video_id.clone(),
+            self.vot_original_audio_id,
+        ) else {
+            cx.notify();
+            return;
+        };
+
+        let revision = self.vot_mixer_revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let mixer_revision = self.vot_mixer_revision.clone();
+        let mixer_revision_for_apply = mixer_revision.clone();
+        let current_video_id = self.video.as_ref().map(|video| video.id.clone());
+        let current_video_id_for_apply = current_video_id.clone();
+        let job_video_id_for_apply = job_video_id.clone();
+        let cancel_token = self.vot_cancel.clone();
+        let track_slot = self.vot_track_id.clone();
+        let graph_lock = self.vot_graph_lock.clone();
+        let graph = settings.graph_config();
+
+        let _ = cx.spawn(async move |this, cx| {
+            let result = blocking(move || -> anyhow::Result<Option<(i64, i64, Vec<super::mpv::MpvTrack>)>> {
+                // Serialize only command enqueueing. Waiting for mpv's reply must
+                // not hold this lock, otherwise cancellation can stall the GPUI thread.
+                let (original_audio_id, translated_audio_id, reply) = {
                     let _graph_guard = graph_lock
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    // Requests can acquire the async graph lock in a different order
-                    // from the UI events that created them. Never let an obsolete
-                    // revision overwrite the newest requested mixer state.
                     if mixer_revision_for_apply.load(Ordering::SeqCst) != revision {
                         return Ok(None);
                     }
+                    let cancelled = cancel_token
+                        .as_ref()
+                        .is_none_or(|token| token.load(Ordering::SeqCst));
+                    let translated_audio_id = *track_slot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let Some((original_audio_id, translated_audio_id)) = active_vot_graph_ids(
+                        cancelled,
+                        current_video_id_for_apply.as_deref(),
+                        Some(job_video_id_for_apply.as_str()),
+                        Some(original_audio_id),
+                        translated_audio_id,
+                    ) else {
+                        return Ok(None);
+                    };
                     let reply = mpv.set_translation_mix_graph(
                         original_audio_id,
                         translated_audio_id,
                         &graph,
                     )?;
-                    wait_command_reply_blocking(
-                        reply,
-                        Duration::from_secs(5),
-                        "update native VOT mixer graph",
-                    )?;
-                    Ok(Some(mpv.tracks()))
-                })
-                .await;
-                let _ = this.update(cx, |player, cx| {
-                    if player.vot_video_id != video_id
-                        || mixer_revision.load(Ordering::SeqCst) != revision
-                    {
-                        return;
-                    }
-                    match result {
-                        Ok(Some(tracks)) => {
-                            let snapshot = tracks.iter().map(|track| {
-                                format!(
-                                    "id={} type={} lang={} external={} selected={}",
-                                    track.id,
-                                    track.track_type,
-                                    track.language.as_deref().unwrap_or("?"),
-                                    track.external,
-                                    track.selected
-                                )
-                            }).collect::<Vec<_>>().join("; ");
-                            eprintln!(
-                                "streamtube: VOT mixer graph applied: original_id={} translation_id={} muted={} tracks=[{}]",
-                                original_audio_id,
-                                translated_audio_id,
-                                player.muted,
-                                snapshot
-                            );
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            eprintln!("streamtube: couldn't update native VOT mixer: {error}");
-                            toast(cx, "Voice-over mixer update failed; restoring the original audio track.");
-                            player.cancel_vot_translation(cx);
-                        }
-                    }
-                    cx.notify();
-                });
+                    (original_audio_id, translated_audio_id, reply)
+                };
+
+                wait_command_reply_blocking(
+                    reply,
+                    Duration::from_secs(5),
+                    "update native VOT mixer graph",
+                )?;
+                if mixer_revision_for_apply.load(Ordering::SeqCst) != revision
+                    || cancel_token
+                        .as_ref()
+                        .is_none_or(|token| token.load(Ordering::SeqCst))
+                {
+                    return Ok(None);
+                }
+                Ok(Some((original_audio_id, translated_audio_id, mpv.tracks())))
             })
-            .detach();
-        }
+            .await;
+
+            let _ = this.update(cx, |player, cx| {
+                if player.vot_video_id.as_deref() != Some(job_video_id.as_str())
+                    || mixer_revision.load(Ordering::SeqCst) != revision
+                {
+                    return;
+                }
+                match result {
+                    Ok(Some((original_audio_id, translated_audio_id, tracks))) => {
+                        let snapshot = tracks.iter().map(|track| {
+                            format!(
+                                "id={} type={} lang={} external={} selected={}",
+                                track.id,
+                                track.track_type,
+                                track.language.as_deref().unwrap_or("?"),
+                                track.external,
+                                track.selected
+                            )
+                        }).collect::<Vec<_>>().join("; ");
+                        eprintln!(
+                            "streamtube: VOT mixer graph applied: original_id={} translation_id={} muted={} tracks=[{}]",
+                            original_audio_id,
+                            translated_audio_id,
+                            player.muted,
+                            snapshot
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!("streamtube: couldn't update native VOT mixer: {error}");
+                        toast(cx, "Voice-over mixer update failed; restoring the original audio track.");
+                        player.cancel_vot_translation(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1474,13 +1517,8 @@ impl Player {
         if let Some(cancel) = cancel {
             cancel.store(true, Ordering::SeqCst);
         }
-        {
-            let _graph_guard = self
-                .vot_graph_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.vot_video_id = None;
-        }
+        self.vot_mixer_revision.fetch_add(1, Ordering::SeqCst);
+        self.vot_video_id = None;
         self.vot_mixer_preview = None;
         self.vot_status = None;
         self.vot_original_audio_id = None;
@@ -1493,6 +1531,16 @@ impl Player {
         let video_id = self.video.as_ref().map(|video| video.id.clone());
         let serial = self.load_serial;
         let retry_start = start;
+        if let Some(ref vid) = video_id {
+            self.vot_reload_retry = Some((vid.clone(), serial));
+            playback_diag!(
+                "[vot-diag] reload_preserve video_id={} load_serial={} was_active={} has_track={}",
+                vid,
+                serial,
+                true,
+                track_id.is_some()
+            );
+        }
         playback_diag!("[playback-diag] vot_safe_reload=started has_track={} has_original_track={}", track_id.is_some(), original_audio_id.is_some());
         Some(cx.spawn(async move |this, cx| {
             let cleanup = blocking(move || -> anyhow::Result<()> {
@@ -1544,9 +1592,11 @@ impl Player {
                 match cleanup {
                     Ok(()) => {
                         playback_diag!("[playback-diag] vot_safe_reload=cleanup_ok");
+                        playback_diag!("[vot-diag] reload_cleanup completed=true");
                         player.load_current(retry_start, keep_pause, cx)
                     }
                     Err(error) => {
+                        player.vot_reload_retry = None;
                         playback_diag!("[playback-diag] vot_safe_reload=cleanup_failed");
                         player.loading = false;
                         player.error = Some(tf!("Could not safely reset voice-over before reloading: {0}", error));
@@ -1563,6 +1613,8 @@ impl Player {
         if let Some(cancel) = self.vot_cancel.take() {
             cancel.store(true, Ordering::SeqCst);
         }
+        // Invalidate queued mixer updates before cleanup is enqueued.
+        self.vot_mixer_revision.fetch_add(1, Ordering::SeqCst);
         // The cancellation flag is published before waiting for the graph lock.
         // A worker that already queued a graph will be followed by cleanup; a
         // worker that arrives later sees the flag and cannot queue a new graph.
@@ -1698,17 +1750,32 @@ impl Player {
         let target_language = "ru".to_owned();
         let duration_secs = video
             .duration_secs
-            .or_else(|| self.streams.as_ref().map(|streams| streams.length_secs))
-            .unwrap_or(self.duration.max(0.0) as u64);
+            .filter(|&d| d > 0)
+            .or_else(|| {
+                self.streams
+                    .as_ref()
+                    .map(|streams| streams.length_secs)
+                    .filter(|&d| d > 0)
+            })
+            .unwrap_or_else(|| self.duration.max(0.0).round() as u64);
+        let saved_lively_voice = store::settings_snapshot().vot_use_lively_voice;
         let request = crate::vot::TranslationRequest {
             video_id: video_id.clone(),
             video_url: format!("https://www.youtube.com/watch?v={}", video.id),
             duration_secs,
             source_language,
             target_language: target_language.clone(),
-            use_lively_voice: store::settings_snapshot().vot_use_lively_voice,
+            use_lively_voice: saved_lively_voice,
             video_title: video.title.clone(),
         };
+        playback_diag!(
+            "[vot-diag] request_built video_id={} duration_secs={} effective_lively_voice={} saved_lively_voice={} load_serial={}",
+            request.video_id,
+            request.duration_secs,
+            request.use_lively_voice,
+            saved_lively_voice,
+            self.load_serial
+        );
         let mpv_worker = mpv.clone();
         let mpv_cleanup = mpv.clone();
         let cancel_worker = cancel.clone();
@@ -1928,6 +1995,7 @@ impl Player {
         {
             self.cancel_vot_translation(cx);
             self.vot_auto_attempted_video_id = None;
+            self.vot_reload_retry = None;
         }
         self.playback_timing =
             std::env::var_os("STREAMTUBE_PLAYBACK_TIMING").map(|_| ("open", Instant::now()));
