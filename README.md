@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6" alt="Windows и Linux">
+  <img src="https://img.shields.io/badge/платформы-Windows%20%7C%20Linux-0078D6" alt="Windows и Linux">
   <img src="https://img.shields.io/badge/Rust-2024-B7410E" alt="Rust">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
-  <img src="https://img.shields.io/badge/upstream-v1.0.1-blue" alt="Upstream v1.0.1">
+  <img src="https://img.shields.io/badge/лицензия-MIT-green" alt="MIT license">
+  <img src="https://img.shields.io/badge/основа-upstream%20v1.0.2-blue" alt="Upstream v1.0.2">
 </p>
 
 <p align="center">
@@ -30,13 +30,13 @@
 - **Оригинальная дорожка сохраняется.** Перевод добавляется как дополнительная аудиодорожка и смешивается с исходной. Это не простая замена оригинального звука.
 - **Отмена и повторный запуск озвучки.** Перевод можно остановить; после отмены меню позволяет запустить его снова для того же ролика, если язык оригинала известен и не русский.
 - **Встроенный тракт интеграции VOT.** Реализованы клиент протокола Yandex, обработка запроса исходного аудио, получение переведённой дорожки и её подключение к libmpv. Данные для перевода передаются сервису Yandex согласно логике Native VOT.
-- **Обновление базы до upstream v1.0.1.** В форк включены изменения основной разработки, в том числе исправления регрессий плеера и обновления интерфейса.
+- **Обновление базы до upstream v1.0.2 (интеграция текущей основной ветки оригинала).** В форк включены изменения основной разработки, в том числе исправления регрессий плеера и обновления интерфейса.
 
-> Важно: возможности Native VOT доступны в ветке [`feature/native-vot`](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot). Ветка `main` содержит чистую базу upstream v1.0.1; выберите нужную ветку перед сборкой.
+> Важно: перечисленные возможности Native VOT находятся в ветке [`feature/native-vot`](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot). Они не входили в базовую ветку `main` до публикации этой ветки. Проверяйте выбранную ветку перед сборкой.
 
-### В разработке
+### Аудиомикшер Native VOT
 
-- **Расширенный аудиомикшер VOT.** Утверждён дизайн пресетов Smart Mix, Fixed Reduce, Balanced и Translation Only, независимой регулировки громкости оригинала и перевода, Smart Ducking, фиксированного приглушения, связывания уровней и Audio Booster. Реализация ещё не завершена — не считайте эти элементы доступными в текущей сборке.
+- **Расширенный микшер озвучки.** Доступны пресеты Smart Mix, Fixed Reduce, Balanced и Translation Only, независимые уровни оригинала и перевода, Smart Ducking, фиксированное приглушение, связывание громкости и Audio Booster до 4x. Настройки сохраняются; изменения активного микширования не требуют повторного запроса перевода.
 
 ## Что представляет собой Stream Tube
 
@@ -73,16 +73,15 @@ Stream Tube — самостоятельное настольное прилож
 
 - **Оригинальный проект:** [Avaneesh-Inamdar/Stream-Tube-Desktop](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop)
 - **Наш форк:** [Cutieboy/Stream-Tube-Desktop](https://github.com/Cutieboy/Stream-Tube-Desktop)
-- **Основная ветка форка:** [main](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/main) — upstream v1.0.1.
-- **Ветка с Native VOT:** [feature/native-vot](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot).
-- **Сравнение с оригиналом:** [изменения feature/native-vot относительно upstream v1.0.1](https://github.com/Cutieboy/Stream-Tube-Desktop/compare/30182085588a60f6d9251c42491d7c6990a782ac...feature/native-vot).
-- **Релизы оригинального проекта:** [Releases upstream](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases). Они относятся к оригинальному репозиторию; собственные бинарные релизы форка публикуются отдельно, когда будут подготовлены.
+- **Ветка с Native VOT:** [feature/native-vot](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot)
+- **Изменения нашей ветки:** [сравнение feature/native-vot с upstream v1.0.2](https://github.com/Cutieboy/Stream-Tube-Desktop/compare/59fad98695499f17f79081d7250c6b6a15431f63...feature/native-vot)
+- **Релизы оригинального проекта:** [Releases upstream](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases). Они относятся к оригинальному репозиторию; этот форк не обещает собственные готовые бинарники, пока не опубликованы его отдельные релизы.
 
 ## Сборка из исходников
 
 Требуются:
 
-- Rust (edition 2024; минимальную версию смотрите в текущем `Cargo.toml` и CI).
+- Rust (edition 2024; ориентируйтесь на минимальную версию из текущего `Cargo.toml` и CI).
 - `libmpv`; на Windows нужен `libmpv-2.dll` в `third_party/mpv/`.
 - `yt-dlp` и FFmpeg — рекомендуются для загрузок и дополнительных режимов работы.
 
@@ -103,10 +102,10 @@ cargo build --release
 
 Для сборки без Native VOT используйте `cargo build --release --no-default-features`.
 
-## Статус и важные замечания
+## Статус и оговорки
 
 - Разработка форка ведётся отдельно от оригинального репозитория; новые функции сначала могут появляться в экспериментальных ветках.
-- Native VOT использует внешний сервис Yandex. При переводе сервису отправляются URL и метаданные видео, а в сценариях `AUDIO_REQUESTED` — исходные аудиоданные для обработки. Учитывайте это перед использованием функции.
+- Native VOT использует внешний сервис Yandex. При переводе сервису отправляются URL/метаданные видео, а в сценариях `AUDIO_REQUESTED` — исходные аудиоданные для обработки. Учитывайте это перед использованием функции.
 - Микшер VOT описан как следующий этап разработки, но пока не реализован.
 - Проект не связан с YouTube или Google и не одобряется ими.
 

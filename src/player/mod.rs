@@ -2,6 +2,7 @@ pub mod aspect;
 pub mod controller;
 pub mod mpv;
 pub mod view;
+pub mod vot_mixer;
 pub mod preview;
 pub mod proxy;
 pub mod shorts_preload;

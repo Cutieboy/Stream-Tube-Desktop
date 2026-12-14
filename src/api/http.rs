@@ -6,22 +6,72 @@ use std::time::Duration;
 use ureq::config::{ConfigBuilder, IpFamily};
 use ureq::typestate::AgentScope;
 
-pub const BROWSER_UA: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) struct NetworkAgent(Mutex<Option<CachedAgent>>);
+pub(crate) struct NetworkAgent(Mutex<Vec<CachedAgent>>);
 
 struct CachedAgent {
-    ipv4_only: bool,
+    family: IpFamily,
     proxy: String,
     agent: ureq::Agent,
 }
 
+/// Set once YouTube's bot check was passed by switching address family (see
+/// `switch_family`): new requests then use the other family for the rest of the session.
+static SWITCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The address family new requests use: the "Use IPv4 only" setting, turned
+/// around while `switch_family` is in effect.
+pub fn family(settings: &crate::store::Settings) -> IpFamily {
+    match (settings.ipv4_only, SWITCHED.load(std::sync::atomic::Ordering::Relaxed)) {
+        (false, false) => IpFamily::Any,
+        (false, true) | (true, false) => IpFamily::Ipv4Only,
+        (true, true) => IpFamily::Ipv6Only,
+    }
+}
+
+/// YouTube's bot check is per address, and on some networks it flags the IPv6
+/// address and not the IPv4 one, or the other way round. Turns the family new
+/// requests use around (call again to undo); false when a proxy decides the route.
+pub fn switch_family() -> bool {
+    if crate::store::proxy_setting().is_some() {
+        return false;
+    }
+    SWITCHED.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
+/// The yt-dlp flag for the family new requests use.
+pub fn ytdlp_family_arg() -> Option<&'static str> {
+    match family(&crate::store::settings_snapshot()) {
+        IpFamily::Any => None,
+        IpFamily::Ipv4Only => Some("--force-ipv4"),
+        IpFamily::Ipv6Only => Some("--force-ipv6"),
+    }
+}
+
+/// googlevideo URLs carry the address they were handed out to (`ip=` or
+/// `/ip/<addr>/`) and only play from it: the family to fetch such a URL with.
+pub fn family_of_url(url: &str) -> Option<IpFamily> {
+    let ip = url
+        .split(['?', '&'])
+        .find_map(|p| p.strip_prefix("ip="))
+        .or_else(|| url.split_once("/ip/").map(|(_, rest)| rest))?;
+    let ip = ip.split(['/', '&', '?']).next()?;
+    if ip.contains(':') || ip.to_ascii_lowercase().contains("%3a") {
+        Some(IpFamily::Ipv6Only)
+    } else if !ip.is_empty() && ip.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        Some(IpFamily::Ipv4Only)
+    } else {
+        None
+    }
+}
+
 impl NetworkAgent {
     pub(crate) const fn new() -> Self {
-        Self(Mutex::new(None))
+        Self(Mutex::new(Vec::new()))
     }
 
     pub(crate) fn get(
@@ -29,18 +79,21 @@ impl NetworkAgent {
         settings: &crate::store::Settings,
         configure: impl FnOnce(ConfigBuilder<AgentScope>) -> ConfigBuilder<AgentScope>,
     ) -> ureq::Agent {
+        self.get_with(settings, family(settings), configure)
+    }
+
+    /// An agent for the given address family (one is kept per family).
+    pub(crate) fn get_with(
+        &self,
+        settings: &crate::store::Settings,
+        family: IpFamily,
+        configure: impl FnOnce(ConfigBuilder<AgentScope>) -> ConfigBuilder<AgentScope>,
+    ) -> ureq::Agent {
         let mut cached = self.0.lock();
-        if let Some(current) = cached.as_ref().filter(|current| {
-            current.ipv4_only == settings.ipv4_only && current.proxy == settings.proxy
-        }) {
+        cached.retain(|c| c.proxy == settings.proxy);
+        if let Some(current) = cached.iter().find(|c| c.family == family) {
             return current.agent.clone();
         }
-
-        let family = if settings.ipv4_only {
-            IpFamily::Ipv4Only
-        } else {
-            IpFamily::Any
-        };
         let mut builder = configure(ureq::Agent::config_builder()).ip_family(family);
         if !settings.proxy.trim().is_empty() {
             if let Ok(proxy) = ureq::Proxy::new(&settings.proxy) {
@@ -48,8 +101,8 @@ impl NetworkAgent {
             }
         }
         let agent = builder.build().new_agent();
-        *cached = Some(CachedAgent {
-            ipv4_only: settings.ipv4_only,
+        cached.push(CachedAgent {
+            family,
             proxy: settings.proxy.clone(),
             agent: agent.clone(),
         });
@@ -93,6 +146,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_address_family_a_stream_url_is_bound_to() {
+        use super::family_of_url;
+        assert_eq!(family_of_url("https://r1.googlevideo.com/videoplayback?expire=1&ip=90.231.8.221&id=x"), Some(IpFamily::Ipv4Only));
+        assert_eq!(family_of_url("https://r1.googlevideo.com/videoplayback?ip=2a02%3A1234%3A%3A1&id=x"), Some(IpFamily::Ipv6Only));
+        assert_eq!(family_of_url("https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1/ip/2a02:1234::1/id/x/file/index.m3u8"), Some(IpFamily::Ipv6Only));
+        assert_eq!(family_of_url("https://manifest.googlevideo.com/api/manifest/hls_playlist/ip/90.231.8.221/itag/96/index.m3u8"), Some(IpFamily::Ipv4Only));
+        assert_eq!(family_of_url("https://www.youtube.com/api/timedtext?v=x&lang=en"), None);
+        assert_eq!(family_of_url("https://example.com/?skip=1"), None);
+    }
+
+    #[test]
     #[ignore = "streams a local response for over 30 seconds"]
     fn slow_download_can_keep_making_progress() {
         use std::io::{BufRead, BufReader, Write};
@@ -103,7 +167,9 @@ mod tests {
         let url = format!("http://{}/download", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             let mut request = BufReader::new(&mut stream);
             let mut line = String::new();
             loop {
@@ -113,7 +179,9 @@ mod tests {
                     break;
                 }
             }
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\ns").unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\ns")
+                .unwrap();
             for byte in b"low!" {
                 std::thread::sleep(Duration::from_secs(8));
                 stream.write_all(&[*byte]).unwrap();
@@ -126,7 +194,8 @@ mod tests {
             assert!(done > progress);
             progress = done;
             true
-        }).unwrap();
+        })
+        .unwrap();
         server.join().unwrap();
         assert_eq!(bytes, b"slow!");
         assert_eq!(progress, 5);
@@ -204,7 +273,10 @@ pub fn get_json(url: &str) -> Result<Value> {
 
 /// Returns (status, json)
 pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
-    let mut resp = agent().get(url).header("Accept", "application/json").call()?;
+    let mut resp = agent()
+        .get(url)
+        .header("Accept", "application/json")
+        .call()?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
@@ -225,7 +297,10 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
         .limit(64 * 1024 * 1024)
         .read_to_string()?;
     if status >= 400 {
-        return Err(anyhow!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
+        return Err(anyhow!(
+            "HTTP {status}: {}",
+            text.chars().take(300).collect::<String>()
+        ));
     }
     serde_json::from_str(&text).context("invalid json")
 }
@@ -249,10 +324,51 @@ fn send_json_status(
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let mut resp = req.send(serde_json::to_vec(body)?)?;
+    let mut resp = req
+        .send(serde_json::to_vec(body)?)
+        .with_context(|| "POST JSON request failed")?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string()?;
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// Sends a binary request using the application's shared proxy and IP-family settings.
+/// Non-200 responses are returned to the caller for protocol-specific handling.
+#[cfg(any(test, feature = "native-vot"))]
+pub fn request_bytes(
+    method: &str,
+    url: &str,
+    body: &[u8],
+    headers: &[(String, String)],
+) -> Result<(u16, Vec<u8>)> {
+    let mut request = match method {
+        "POST" => agent().post(url),
+        "PUT" => agent().put(url),
+        _ => return Err(anyhow!("unsupported binary HTTP method")),
+    };
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let mut response = request
+        .config()
+        .timeout_global(None)
+        .timeout_resolve(Some(REQUEST_TIMEOUT))
+        .timeout_connect(Some(REQUEST_TIMEOUT))
+        .timeout_send_request(Some(Duration::from_secs(180)))
+        .timeout_recv_response(Some(REQUEST_TIMEOUT))
+        .timeout_per_read(Some(REQUEST_TIMEOUT))
+        .build()
+        .send(body.to_vec())
+        .with_context(|| format!("{method} binary request failed"))?;
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .with_config()
+        .limit(4 * 1024 * 1024)
+        .reader()
+        .read_to_end(&mut bytes)?;
+    Ok((status, bytes))
 }
 
 /// Streaming download to a writer with progress callback (downloaded, total).
@@ -302,7 +418,9 @@ pub fn urlencode(s: &str) -> String {
     let mut o = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                o.push(b as char)
+            }
             _ => o.push_str(&format!("%{b:02X}")),
         }
     }
@@ -317,7 +435,8 @@ pub fn urldecode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+                {
                     Ok(v) => {
                         out.push(v);
                         i += 3;
