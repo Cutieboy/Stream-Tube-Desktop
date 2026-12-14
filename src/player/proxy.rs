@@ -1442,16 +1442,27 @@ mod range_prefetch_tests {
     }
 
     #[test]
-    fn unknown_length_with_an_unreachable_upstream_is_502() {
+    fn unknown_length_with_a_failed_upstream_probe_is_502() {
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_url = format!("http://{}/gone", upstream.local_addr().unwrap());
+        let upstream_server = std::thread::spawn(move || {
+            let (mut socket, _) = upstream.accept().unwrap();
+            assert!(request(&socket).contains("get /gone"));
+            socket
+                .write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        });
+
         let proxy = proxy().unwrap();
-        // Bind and release a port so connections to it are refused.
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let id = register(proxy, &format!("http://127.0.0.1:{port}/gone"), None, "video/mp4");
+        let id = register(proxy, &upstream_url, None, "video/mp4");
         let mut client = TcpStream::connect(("127.0.0.1", proxy.port)).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         write!(client, "GET /{}/s/{id} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", proxy.token).unwrap();
         let mut response = String::new();
         client.read_to_string(&mut response).unwrap();
+        upstream_server.join().unwrap();
         assert!(response.starts_with("HTTP/1.1 502"), "{response}");
     }
 }
