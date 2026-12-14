@@ -622,3 +622,118 @@ Obtain explicit user approval for a new Yandex request using the exact test vide
 - Merged official upstream `v1.0.3` (`b8d90756bdae746beab42f2589f218772f0f13b7`) into `integration/upstream-1.0.2` at commit `16863e4`.
 - Backup branch `backup/pre-1.0.3-2026-12-01` points to `a73f434`.
 - All Native VOT, Live Voices, Smart Mix, and `vot_reload_retry` features are preserved; full serial suite passed **185/0/39**.
+
+## 2026-12-01 — Deep Technical Audit (Read-Only): Native VOT vs. Reference Extension
+- **Branch / HEAD:** `integration/upstream-1.0.2` at `1d0667b4179917e60059510dd07f82486a1bb7a2` (upstream `v1.0.3` integrated).
+- **Key findings:**
+  1. `upload_audio_requested_video` (`src/vot/provider.rs:522`) is unused dead code, but `AUDIO_REQUESTED` IS reachable inline inside `translate_video_with_audio` (`src/vot/provider.rs:628-657`).
+  2. `YtDlpAudioStream` is a valid desktop equivalent to the extension's browser-only `SABR`/`WEB_ABR`/`WEB_MSE_PROXY` strategies, but lacks structured chunk/stage diagnostics.
+  3. `should_fallback_to_standard` (`src/vot/provider.rs:553`) is too narrow (`"обычная озвучка"` only), causing `lively_voice=true` failures with `"Возникла ошибка при переводе, попробуйте позже"` to abort without falling back to Standard Voices; `used_lively_voice` is also not surfaced to UI.
+  4. `mpv` loads Yandex's translated audio URL directly via `audio-add` (`src/player/mpv.rs:1183`), bypassing the app's `ureq` HTTP/proxy/IPv4 stack.
+- **Next:** Await user approval before implementing the remediation plan.
+
+## 2026-12-01 — Corrective Source-Level Comparison (Read-Only)
+- Inspected actual reference files from `ilyhalight/voice-over-translation` (`master`): `src/audioDownloader/strategies/webAbr.ts`, `src/audioDownloader/index.ts`, `src/audioDownloader/strategies/index.ts`, `src/core/translationHandler.ts`.
+- **Correction to prior audit:** `isLivelyVoiceUnavailableError` in `translationHandler.ts:487-494` uses the exact same `msg.toLowerCase().includes("обычная озвучка")` check as `should_fallback_to_standard` in `src/vot/provider.rs:553-555`. That fallback is NOT a divergence.
+- **`YtDlpAudioStream` vs. `webAbr.ts` / `audioDownloader/index.ts`:** Both use 5,295,308-byte min chunks with one-chunk lookahead for final `amount`. Reference caches completed chunks (`completedAudioCache`) for same-video retries and uses browser `SABR`/`WEB_ABR`/`WEB_MSE_PROXY`; our `YtDlpAudioStream` spawns `yt-dlp -f ba[language^=...]/ba -S lang,+size,+br` without cross-retry chunk caching.
+- **`mpv` networking:** Unverified as a root cause without a live same-URL comparison.
+
+## 2026-12-02 — Controlled Standard Voices Live Run (No Code Changes)
+- Set `vot_use_lively_voice = false` in `%APPDATA%\StreamTube\settings.json`, backed up and cleared `playback-diagnostics.log`, and launched `D:\Programs\Stream Tube\streamtube.exe` (PID 41520) with `https://youtu.be/5zb2DTOSzDM`.
+- Observed in `playback-diagnostics.log`:
+  - `[playback-diag] load_current audio_only=false quality=2160 stream_kind=adaptive source=tv-account`
+  - `[playback-diag] mpv_vid_set=auto audio_only=false`
+  - `[playback-diag] loadfile=queued audio_only=false stream_kind=adaptive`
+- `file_loaded`, `playback_restart`, `request_built`, `provider_request=started`, `AUDIO_REQUESTED`, `audio_ready`, and `mpv audio-add` did **not** occur within 25 seconds (the 2160p adaptive stream did not reach `FileLoaded`). Those downstream stages remain **UNVERIFIED** in this run.
+
+## 2026-12-02 — mpv Playback & 1080p Standard Voices Verification (No Code Changes)
+- Inspected `src/player/mpv.rs`: handles `EV_FILE_LOADED` (8), `EV_PLAYBACK_RESTART` (21), `EV_END_FILE` (7); does not subscribe to `EV_START_FILE` or `EV_LOG_MESSAGE`.
+- Controlled test with `default_quality = 1080` on `https://youtu.be/5zb2DTOSzDM` (restoring `default_quality = 2160` afterward) **succeeded end-to-end** within 15s:
+  - `file_loaded` → `playback_restart` → `request_built (effective_lively_voice=false, saved_lively_voice=false)` → `provider_request=audio_ready` → `external_track_add=ready` → `mix_graph=active` → `pipeline=active` → `tracks=[... id=2 type=audio lang=ru external=true selected=true]`.
+- Confirms the previous 25s stall was **Category A** (the 2160p adaptive stream had not yet reached `FileLoaded`), not an mpv event-handling bug or VOT pipeline failure.
+
+## 2026-12-02 — VOT Mode-Switching Failure Investigation (Read-Only)
+- **Confirmed root cause (Standard Voices failing after Live Voices failure):**
+  - In `src/player/view.rs:2862`, the `vot-live-voices` click handler only calls `player.start_vot_translation(&video_id, cx)` when `if player.vot_status().is_some()`.
+  - When Live Voices fails (`src/player/controller.rs:1985`), `player.vot_status` is cleared to `None`.
+  - Switching back to Standard Voices updates `vot_use_lively_voice = false`, but `player.vot_status().is_some()` is `false`, so `start_vot_translation` is **never called** and no new translation request is dispatched.
+- **Live Voices failure:** Previously observed in `playback-diagnostics.log` as Yandex returning `status == 0` (`Возникла ошибка при переводе, попробуйте позже`).
+- **Interactive UI reproduction:** Not driven via GUI automation in this session (source-level trace + prior log evidence).
+
+## 2026-12-02 — Fix VOT Mode-Switching After Failed Translation
+- **Source changes:**
+  - `src/player/controller.rs`: Added `Player::on_vot_voice_style_changed(&mut self, cx: &mut Context<Self>)` which checks `self.playback_ready` and `self.video` (instead of `vot_status().is_some()`) and calls `self.start_vot_translation(&video_id, cx)`.
+  - `src/player/view.rs`: Updated `vot-live-voices` `.on_click` handler to call `player.on_vot_voice_style_changed(cx)`.
+- **Validation:** `cargo test --locked --features native-vot -- --test-threads=1` PASS (all 185 tests); `cargo build --locked --release --features native-vot` PASS.
+- **Remaining:** Interactive `Standard → Live → Standard` UI click verification in the installed app.
+
+## 2026-12-02 — Live Voices Failure Root Cause Confirmed (`status=7` / `SESSION_REQUIRED`)
+- Reproduced Live Voices request on `https://youtu.be/5zb2DTOSzDM` with diagnostic instrumentation in `src/vot/provider.rs`:
+  - `http_status=200, status=7, is_lively_voice=true, has_url=false, message=None, translation_id=""`.
+- **Conclusion:** Yandex explicitly returns `status = 7` (`SESSION_REQUIRED`) for Live Voices when no authenticated Yandex OAuth session is present. Because `translation_id` is empty on `status=7`, `request_translation` (`src/vot/provider.rs:275`) bailed with `VOT translation response omitted its translation ID` before `reply_from_translation` could map `7 => "Yandex requires an authenticated session for this translation"`.
+
+## 2026-12-02 — Live Voices Authentication Requirements (Read-Only)
+- Inspected `ilyhalight/voice-over-translation`: `src/core/translationAuthError.ts`, `src/stores/account.ts`, `src/modules/auth/window.ts`, `src/core/translationHandler.ts`.
+- **Mechanism:** The reference extension uses an explicit **Yandex OAuth `apiToken`** (`votClient.provider.apiToken`), obtained via `openAuthWindow()` (`createAuthLink()`) or manual token entry—**not** browser cookies.
+- **Handling `status=7` (`SESSION_REQUIRED`):** `getTranslationAuthErrorKind` maps `status=7` to `"account-required"` (no token) or `"session-expired"` (token present → `deleteAccount` + `openAuthWindow()`).
+- **Our gap:** `YandexVotClient` (`src/vot/provider.rs`) only uses anonymous `/session/create` + HMAC signing and has no `apiToken` / OAuth support.
+- **Desktop feasibility:** Reusing external browser cookies is unnecessary and insecure; desktop integration would require an explicit Yandex OAuth `apiToken` flow. Whether Yandex also requires account-level eligibility (e.g., Yandex Plus) is UNVERIFIED.
+
+## 2026-12-02 — Yandex OAuth Investigation & Minimal Desktop Design (Read-Only)
+- Inspected `src/modules/auth/yandex.ts` in `ilyhalight/voice-over-translation`:
+  - Uses OAuth 2.0 Authorization Code + **PKCE (`S256`)** (`response_type=code`, `code_challenge`, `code_challenge_method=S256`, `state`, `force_confirm=1`). **No `client_secret`**.
+  - Token exchange: `POST` `grant_type=authorization_code` with `code`, `client_id`, `redirect_uri`, `code_verifier`.
+  - Expiration: `expires_in` stored as timestamp; no refresh token—expired/`SESSION_REQUIRED` clears account and re-prompts OAuth.
+  - Manual token entry (`VOTYandexToken`) is also supported.
+- **Desktop design:** Loopback HTTP listener (`127.0.0.1:<port>`) or manual token paste, Windows Credential Manager (via `windows`/`keyring` or DPAPI-protected store), `api_token: Option<String>` on `YandexVotClient`, and `SESSION_REQUIRED` (`status=7`) handling distinguishing `account-required` vs `session-expired`.
+
+## 2026-12-02 — Final OAuth & `@vot.js/core` Protocol Verification (Read-Only)
+- Verified `@vot.js/core` (`^3.2.5`) in `FOSWLY/vot.js/packages/core/src/providers/yandex.ts`:
+  - `apiTokenHeader` (`lines 71-80`): `Authorization: OAuth <apiToken>`.
+  - Applied in `translateVideo` (`lines 178-182`) **only** to `/video-translation/translate` (creation + polling) when `useLivelyVoice == true`; not sent on `/session/create` or `/video-translation/audio`.
+- Verified `src/modules/auth/consts.ts`:
+  - `YANDEX_AUTH_CLIENT_ID = "1666fbe22f3749c581002a4f97b2592d"`
+  - `YANDEX_AUTH_URL = "https://oauth.yandex.ru/authorize"`
+  - `YANDEX_AUTH_TOKEN_URL = "https://oauth.yandex.ru/token"`
+  - `YANDEX_AUTH_REDIRECT_URI = "https://oauth.yandex.ru/verification_code"`
+- Minimum Rust changes: add `api_token: Option<String>` to `YandexVotClient`, send `Authorization: OAuth <token>` on `/video-translation/translate` when `request.use_lively_voice == true`, and add PKCE OAuth / manual token storage + `status=7` handling.
+
+## 2026-12-02 — Final OAuth Implementation Specification (Read-Only)
+- **Callback mechanism:** `https://oauth.yandex.ru/verification_code` displays the verification `code` on-screen and includes `?code=...&state=...` in the URL. A loopback `127.0.0.1` redirect is **not** compatible with `YANDEX_AUTH_CLIENT_ID` (`1666fbe22f3749c581002a4f97b2592d`).
+- **Safest minimal Windows implementation:**
+  1. Open `https://oauth.yandex.ru/authorize` with PKCE (`S256`) + `state` in the system browser.
+  2. User copies the displayed verification `code` (or callback URL) into Stream-Tube Desktop Settings, which exchanges `code` + `code_verifier` at `https://oauth.yandex.ru/token` (or user pastes an OAuth `access_token` directly).
+  3. Store `{ token, expires_unix_ms }` securely in Windows Credential Manager / DPAPI.
+  4. Inject `Authorization: OAuth <token>` in `YandexVotClient::request_translation` **only** when `request.use_lively_voice == true`.
+
+## 2026-12-02 — Yandex OAuth MVP (PKCE + DPAPI + Header Isolation)
+- Added `src/vot/oauth.rs` (wired via `src/vot.rs`):
+  - Authorization Code + PKCE (`S256`) using `YANDEX_AUTH_CLIENT_ID = "1666fbe22f3749c581002a4f97b2592d"` and `YANDEX_AUTH_REDIRECT_URI = "https://oauth.yandex.ru/verification_code"`.
+  - `parse_callback_input` accepts either a raw verification code or full callback URL (validating `state` when URL is supplied).
+  - `exchange_code` / `exchange_code_with_post` exchanges `code` + `code_verifier` at `https://oauth.yandex.ru/token`.
+  - Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`) encrypted storage in `vot_oauth.dpapi` (never plaintext `settings.json` or logs).
+- Updated `src/vot/provider.rs`:
+  - `YandexVotClient` loads `api_token` from DPAPI storage in `from_environment()` and injects `Authorization: OAuth <token>` **only** into Live Voices (`/video-translation/translate` when `use_lively_voice == true`), never into `/session/create`, `/video-translation/audio`, or Standard Voices.
+  - `status == 7` (`SESSION_REQUIRED`) is mapped cleanly without bailing on empty `translation_id`.
+- Verified: `cargo test --locked --features native-vot vot::` PASS (37 passed, 0 failed, 5 ignored); `cargo build --locked --release --features native-vot` PASS.
+- Remaining: Settings UI wiring for "Sign in with Yandex (Live Voices)" / verification-code input and live end-to-end test with a real Yandex account.
+
+## 2026-12-02 — Yandex OAuth Settings UI & `status=7` Lifecycle
+- Wired `vot_oauth_section` in `src/ui/pages/settings.rs` (`Section::Player`):
+  - **Sign in with Yandex** opens `authorize_url` in system browser (`cx.open_url`).
+  - Input accepts verification code or full callback URL (`parse_callback_input`), exchanges on `blocking(...)` via `exchange_code`, saves via DPAPI `save_token`.
+  - **Sign out** immediately clears `vot_oauth.dpapi` (`clear_token()`).
+- Updated `src/vot/provider.rs`:
+  - `YandexVotClient::from_environment()` recreates the client per translation request with the latest DPAPI token.
+  - `reply_from_translation_with_auth` handles `status == 7` (`SESSION_REQUIRED`): clears DPAPI token when `has_api_token == true` ("session expired") vs. "requires signing in" when `false`; neither triggers Standard Voices fallback.
+- Added `status_7_distinguishes_missing_token_from_expired_token_and_never_falls_back`.
+- `vot::` tests PASS; `cargo build --locked --release --features native-vot` PASS. Live Voices E2E with a real Yandex account remains unverified.
+
+## 2026-12-02 — Final Static Audit of Yandex OAuth Implementation
+- Updated `src/ui/pages/settings.rs` status label from `"Signed in to Yandex (Live Voices enabled)"` to `"Signed in to Yandex"` so token presence does not imply guaranteed Live Voices availability.
+- Verified:
+  - UI refreshes via `cx.notify()` on login, sign-out, and app restart (`load_valid_token()`).
+  - No `access_token`, `code`, or `code_verifier` is written to logs or plaintext `settings.json` (DPAPI `vot_oauth.dpapi` only).
+  - Standard Voices never requires OAuth and never receives `Authorization: OAuth <token>`.
+  - Corrupt DPAPI data, expired tokens, failed exchanges, and `status == 7` are handled cleanly without Standard Voices fallback.
+- `vot::` tests PASS; `cargo build --locked --release --features native-vot` PASS. Live Voices E2E with a real Yandex account remains unverified.

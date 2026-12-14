@@ -54,6 +54,14 @@ pub struct SettingsPage {
     /// SponsorBlock contribution stats for the private ID (None while loading)
     sb_stats: Option<Result<crate::api::services::SbUserInfo, String>>,
     sb_serial: u64,
+    #[cfg(feature = "native-vot")]
+    vot_oauth_pending: Option<crate::vot::oauth::PendingOAuth>,
+    #[cfg(feature = "native-vot")]
+    vot_oauth_input: Entity<InputState>,
+    #[cfg(feature = "native-vot")]
+    vot_oauth_busy: bool,
+    #[cfg(feature = "native-vot")]
+    vot_oauth_error: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -119,6 +127,10 @@ impl SettingsPage {
                 cx.notify();
             }
         }));
+        #[cfg(feature = "native-vot")]
+        let vot_oauth_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Paste verification code or callback URL")
+        });
         let mut page = Self {
             section: Section::General,
             scroll: ScrollHandle::new(),
@@ -132,6 +144,14 @@ impl SettingsPage {
             search,
             sb_stats: None,
             sb_serial: 0,
+            #[cfg(feature = "native-vot")]
+            vot_oauth_pending: None,
+            #[cfg(feature = "native-vot")]
+            vot_oauth_input,
+            #[cfg(feature = "native-vot")]
+            vot_oauth_busy: false,
+            #[cfg(feature = "native-vot")]
+            vot_oauth_error: None,
             _subs: subs,
         };
         page.load_sb_stats(cx);
@@ -808,7 +828,177 @@ impl SettingsPage {
                 text_field(&self.input("external"), 320., cx),
                 cx,
             ))
+            .when(cfg!(feature = "native-vot"), |d| {
+                #[cfg(feature = "native-vot")]
+                {
+                    d.child(self.vot_oauth_section(cx))
+                }
+                #[cfg(not(feature = "native-vot"))]
+                {
+                    d
+                }
+            })
 
+    }
+
+    #[cfg(feature = "native-vot")]
+    fn vot_oauth_section(&self, cx: &mut Context<Self>) -> Div {
+        let p = pal(cx);
+        let signed_in = crate::vot::oauth::load_valid_token().is_some();
+        let status_text = if signed_in {
+            "Signed in to Yandex"
+        } else if self.vot_oauth_pending.is_some() {
+            "Complete sign-in in your browser, then paste the verification code or callback URL below"
+        } else {
+            "Optional: sign in with Yandex to use Live Voices"
+        };
+
+        let mut box_div = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .py(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child("Yandex Live Voices"))
+                            .child(div().text_size(px(12.)).text_color(p.text2).child(status_text)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .id("vot-oauth-signin")
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .rounded(px(6.))
+                                    .bg(p.surface2)
+                                    .hover(|s| s.bg(p.hover))
+                                    .cursor_pointer()
+                                    .text_size(px(13.))
+                                    .text_color(p.text)
+                                    .child(if signed_in { "Reconnect Yandex" } else { "Sign in with Yandex" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let pending = crate::vot::oauth::create_pending_oauth();
+                                        let url = pending.authorize_url.clone();
+                                        this.vot_oauth_pending = Some(pending);
+                                        this.vot_oauth_error = None;
+                                        cx.open_url(&url);
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(signed_in, |d| {
+                                d.child(
+                                    div()
+                                        .id("vot-oauth-signout")
+                                        .px(px(12.))
+                                        .py(px(6.))
+                                        .rounded(px(6.))
+                                        .bg(p.surface2)
+                                        .hover(|s| s.bg(p.hover))
+                                        .cursor_pointer()
+                                        .text_size(px(13.))
+                                        .text_color(p.text)
+                                        .child("Sign out")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            crate::vot::oauth::clear_token();
+                                            this.vot_oauth_pending = None;
+                                            this.vot_oauth_error = None;
+                                            toast(cx, "Signed out of Yandex Live Voices");
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    ),
+            );
+
+        if self.vot_oauth_pending.is_some() {
+            box_div = box_div.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(text_field(&self.vot_oauth_input, 320., cx))
+                    .child(
+                        div()
+                            .id("vot-oauth-submit")
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .bg(p.surface2)
+                            .hover(|s| s.bg(p.hover))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(if self.vot_oauth_busy { "Connecting…" } else { "Connect" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.vot_oauth_busy {
+                                    return;
+                                }
+                                let Some(pending) = this.vot_oauth_pending.clone() else {
+                                    return;
+                                };
+                                let raw = this.vot_oauth_input.read(cx).value().to_string();
+                                let code = match crate::vot::oauth::parse_callback_input(&raw, &pending.state) {
+                                    Ok(c) => c,
+                                    Err(err) => {
+                                        this.vot_oauth_error = Some(err.to_string());
+                                        cx.notify();
+                                        return;
+                                    }
+                                };
+                                this.vot_oauth_busy = true;
+                                this.vot_oauth_error = None;
+                                cx.notify();
+                                let verifier = pending.code_verifier;
+                                cx.spawn(async move |this, cx| {
+                                    let res = blocking(move || {
+                                        let tok = crate::vot::oauth::exchange_code(&code, &verifier)?;
+                                        crate::vot::oauth::save_token(&tok)?;
+                                        Ok::<_, anyhow::Error>(())
+                                    })
+                                    .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.vot_oauth_busy = false;
+                                        match res {
+                                            Ok(()) => {
+                                                this.vot_oauth_pending = None;
+                                                this.vot_oauth_error = None;
+                                                toast(cx, "Yandex Live Voices connected");
+                                            }
+                                            Err(err) => {
+                                                this.vot_oauth_error = Some(err.to_string());
+                                            }
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            })),
+                    ),
+            );
+        }
+
+        if let Some(err) = &self.vot_oauth_error {
+            box_div = box_div.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(0xe05252))
+                    .child(err.clone()),
+            );
+        }
+
+        box_div
     }
 
     fn sponsorblock(&self, cx: &mut Context<Self>) -> Div {

@@ -1504,6 +1504,16 @@ impl Player {
     }
 
     #[cfg(feature = "native-vot")]
+    pub fn on_vot_voice_style_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.playback_ready {
+            return;
+        }
+        if let Some(video_id) = self.video.as_ref().map(|video| video.id.clone()) {
+            self.start_vot_translation(&video_id, cx);
+        }
+    }
+
+    #[cfg(feature = "native-vot")]
     fn begin_vot_safe_reload(
         &mut self,
         start: Option<f64>,

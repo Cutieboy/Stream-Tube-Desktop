@@ -353,3 +353,15 @@ Next: test audible local playback through a real audio output device, then pause
 - Backup branch created before merge: `backup/pre-1.0.3-2026-12-01` at `a73f434`.
 - Resolved conflicts in `README.md` (kept Russian fork README) and `src/player/controller.rs` (integrated `video_visible()`, `window_hidden`, `history_enabled`, and `0.08` ambient threshold while preserving all Native VOT, Live Voices, Smart Mix, `vot_reload_retry`, and `playback_diag!` code).
 - Full serial test suite PASS: **185 passed, 0 failed, 39 ignored**.
+
+## 2026-12-02 — Yandex OAuth MVP (PKCE + DPAPI)
+
+- Added `src/vot/oauth.rs` implementing Yandex OAuth 2.0 Authorization Code + PKCE (`S256`), `verification_code` / callback URL parsing with `state` validation, token exchange, and Windows DPAPI encrypted token storage (`vot_oauth.dpapi`).
+- Updated `src/vot/provider.rs` to load the DPAPI token in `YandexVotClient::from_environment()` and inject `Authorization: OAuth <token>` only into Live Voices `/video-translation/translate` requests (never `/session/create`, `/video-translation/audio`, or Standard Voices).
+- Added offline tests for PKCE, callback parsing, state validation, token exchange errors, DPAPI roundtrip, and header isolation (`vot::` 37 passed, 0 failed, 5 ignored; release build PASS).
+
+## 2026-12-02 — Yandex OAuth Settings UI & `status=7` Lifecycle
+
+- Added Yandex Live Voices OAuth section to `src/ui/pages/settings.rs` (`Section::Player`): system-browser PKCE sign-in, verification code / callback URL input, background token exchange, and immediate sign-out.
+- Updated `src/vot/provider.rs` (`reply_from_translation_with_auth`) so `status == 7` (`SESSION_REQUIRED`) clears stored DPAPI credentials when a token was present and reports actionable re-authentication/sign-in errors without triggering Standard Voices fallback.
+- Added `status_7_distinguishes_missing_token_from_expired_token_and_never_falls_back` test; `vot::` tests and release build PASS.

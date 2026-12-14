@@ -292,3 +292,68 @@
 - [x] Merge `v1.0.3` into `integration/upstream-1.0.2` (`16863e4`), resolving `README.md` and `src/player/controller.rs` conflicts while preserving all Native VOT and `vot_reload_retry` logic.
 - [x] Run full serial test suite (**185 passed, 0 failed, 39 ignored**).
 - [ ] Build release binary on `v1.0.3` baseline and investigate translated audio network error.
+
+## 2026-12-01 — Deep Technical Audit (Read-Only)
+- [x] Audit Native VOT lifecycle, `AUDIO_REQUESTED` reachability, `YtDlpAudioStream` vs. browser strategies, protobuf compatibility, Live Voices, and `mpv` playback.
+- [ ] Await explicit approval to implement remediation plan (remove dead `upload_audio_requested_video`, widen/clarify Live Voices fallback & UI state, route or proxy `audio-add` / add structured stage diagnostics).
+
+## 2026-12-01 — Corrective Source-Level Comparison (Read-Only)
+- [x] Fetch and compare `webAbr.ts`, `audioDownloader/index.ts`, `audioDownloader/strategies/index.ts`, and `translationHandler.ts` against `src/vot/audio.rs`, `src/vot/provider.rs`, and `src/vot/proto.rs`.
+- [x] Correct prior Live Voices fallback conclusion (`"обычная озвучка"` matches reference).
+
+## 2026-12-02 — Controlled Standard Voices Live Run
+- [x] Set `vot_use_lively_voice = false` and run controlled launch on `https://youtu.be/5zb2DTOSzDM` (PID 41520).
+- [ ] Capture `request_built`, `provider_request`, `AUDIO_REQUESTED` (if any), `audio_ready`, and `mpv audio-add` once stream reaches `FileLoaded` / `PlaybackRestart`.
+
+## 2026-12-02 — 1080p Standard Voices End-to-End Verification
+- [x] Verify `src/player/mpv.rs` event handling (`EV_FILE_LOADED`, `EV_PLAYBACK_RESTART`, `EV_END_FILE`).
+- [x] Run controlled 1080p test on `https://youtu.be/5zb2DTOSzDM`: full Standard Voices pipeline reached `pipeline=active` with `id=2 type=audio lang=ru external=true selected=true`.
+
+## 2026-12-02 — VOT Mode-Switching Failure Investigation (Read-Only)
+- [x] Trace `Standard → Live → Standard` in `src/player/view.rs` and `src/player/controller.rs`.
+- [ ] Fix `src/player/view.rs:2862` so toggling `Voice style` starts/restarts translation when `vot_status().is_none()` (or when `playback_ready` / `can_restart_vot_translation()`), not only when `vot_status().is_some()`.
+
+## 2026-12-02 — VOT Mode-Switching Fix
+- [x] Add `Player::on_vot_voice_style_changed` in `src/player/controller.rs` and wire `vot-live-voices` in `src/player/view.rs`.
+- [x] Run full serial test suite and release build (`cargo build --locked --release --features native-vot`).
+- [ ] Verify `Standard → Live → Standard` interactively in the running application.
+
+## 2026-12-02 — Live Voices Failure Root Cause (`status=7`)
+- [x] Reproduce Live Voices request with diagnostic logging: confirmed `http_status=200, status=7 (SESSION_REQUIRED), is_lively_voice=true, message=None`.
+
+## 2026-12-02 — Live Voices Authentication Requirements (Read-Only)
+- [x] Inspect reference extension Yandex auth (`translationAuthError.ts`, `stores/account.ts`, `modules/auth/window.ts`).
+- [ ] Decide whether to implement explicit Yandex OAuth `apiToken` support in `YandexVotClient` or keep Live Voices disabled/gated behind OAuth.
+
+## 2026-12-02 — Yandex OAuth Investigation & Desktop Design (Read-Only)
+- [x] Inspect `src/modules/auth/yandex.ts` for exact PKCE OAuth flow, token exchange, and expiration handling.
+- [ ] Implement Desktop Yandex OAuth (PKCE + loopback/manual token, Windows Credential Manager/DPAPI storage, `YandexVotClient::api_token`, `status=7` UI prompt) if approved.
+
+## 2026-12-02 — `@vot.js/core` `apiToken` Protocol Verified (Read-Only)
+- [x] Verify `@vot.js/core` `^3.2.5` `apiTokenHeader` (`Authorization: OAuth <token>`) and `src/modules/auth/consts.ts` OAuth constants.
+
+## 2026-12-02 — Final OAuth Implementation Specification (Read-Only)
+- [x] Finalize Windows OAuth specification (`verification_code` PKCE + manual code/token entry, no loopback assumption).
+- [ ] Implement OAuth UI, PKCE exchange, Windows Credential Manager/DPAPI storage, and `Authorization: OAuth <token>` injection on Live Voices requests (awaiting approval).
+
+## 2026-12-02 — Yandex OAuth MVP Implemented
+- [x] Implement `src/vot/oauth.rs` (PKCE `S256`, `parse_callback_input`, `exchange_code`, Windows DPAPI storage).
+- [x] Wire `Authorization: OAuth <token>` header isolation and `status=7` handling in `src/vot/provider.rs`.
+- [x] Run `vot::` tests (37/0/5) and release build (`cargo build --locked --release --features native-vot`).
+- [ ] Wire Settings UI for Yandex OAuth sign-in / verification-code input and test live Live Voices with a real Yandex account.
+
+## 2026-12-02 — Yandex OAuth Settings UI & `status=7` Lifecycle
+- [x] Wire Yandex Live Voices OAuth UI in `src/ui/pages/settings.rs` (Sign in, verification code/URL input, Connect, Sign out).
+- [x] Update `status=7` (`SESSION_REQUIRED`) in `src/vot/provider.rs` to clear expired DPAPI token and never trigger Standard Voices fallback.
+- [x] Run `vot::` tests and release build (`cargo build --locked --release --features native-vot`).
+- [ ] Verify Live Voices end-to-end with a real Yandex account.
+
+## 2026-12-02 — Final Static Audit of Yandex OAuth
+- [x] Update status label to `"Signed in to Yandex"`, verify UI refresh, secret isolation, Standard Voices isolation, and error handling.
+- [x] Re-run `vot::` tests and release build (`cargo build --locked --release --features native-vot`).
+
+## 2026-12-02 — Yandex OAuth / Live Voices E2E Checklist
+- [ ] Back up `D:\Programs\Stream Tube\streamtube.exe` and install `target\release\streamtube.exe` (`SHA-256: 6040EE947B7522FB99833AAC874FCAA51A5AF5DF16F9119BE9C6FF787888FBD9`).
+- [ ] Test Standard Voices without OAuth (`pipeline=active`, no `Authorization` header).
+- [ ] Test Yandex OAuth sign-in (`Settings -> Player -> Yandex Live Voices`), verify `vot_oauth.dpapi` created and persists across app restart.
+- [ ] Test Live Voices (`requested_live=true`, `actual_live=true` or `status=7` handling) and Sign out (`vot_oauth.dpapi` removed).

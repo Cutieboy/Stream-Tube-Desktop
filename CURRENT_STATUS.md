@@ -343,3 +343,60 @@ The manual mpv tests use local generated WAV/MP4 fixtures. The yt-dlp smoke test
 - Backup branch: `backup/pre-1.0.3-2026-12-01` (`a73f434`).
 - Preserved all Native VOT, Live Voices, Smart Mix, `vot_reload_retry`, and diagnostic instrumentation.
 - Full serial test suite PASS: **185 passed, 0 failed, 39 ignored**.
+
+## 2026-12-01 — Deep Technical Audit (Read-Only)
+- Audited `src/vot/provider.rs`, `src/vot/audio.rs`, `src/vot/proto.rs`, `src/player/controller.rs`, and `src/player/mpv.rs` against `ilyhalight/voice-over-translation` and `FOSWLY/vot.js` at HEAD `1d0667b`.
+- Confirmed `AUDIO_REQUESTED` is reachable via `translate_video_with_audio` (while `upload_audio_requested_video` is unused dead code).
+- Identified Live Voices fallback narrowness, missing `used_lively_voice` UI propagation, and `mpv` `audio-add` bypassing app HTTP/proxy/IPv4 settings as primary gaps.
+
+## 2026-12-01 — Corrective Source-Level Comparison (Read-Only)
+- Verified `should_fallback_to_standard` (`"обычная озвучка"`) matches `translationHandler.ts:493` (`isLivelyVoiceUnavailableError`).
+- Compared `YtDlpAudioStream` (`src/vot/audio.rs`) against `webAbr.ts` and `audioDownloader/index.ts`: chunking/lookahead/final-chunk metadata match; reference adds `completedAudioCache` for retries.
+- `mpv` external track networking remains UNVERIFIED without a live same-URL comparison.
+
+## 2026-12-02 — Controlled Standard Voices Live Run
+- Controlled run with `vot_use_lively_voice = false` on `https://youtu.be/5zb2DTOSzDM` (PID 41520) reached `loadfile=queued` (`quality=2160 stream_kind=adaptive source=tv-account`) and did not reach `file_loaded` / `playback_restart` / `request_built` within 25s. Downstream VOT stages remain **UNVERIFIED** in this run.
+
+## 2026-12-02 — 1080p Standard Voices End-to-End Verification
+- Controlled 1080p run on `https://youtu.be/5zb2DTOSzDM` completed the full Standard Voices pipeline (`request_built` → `audio_ready` → `external_track_add=ready` → `mix_graph=active` → `pipeline=active`, `id=2 type=audio lang=ru external=true selected=true`).
+- Confirms 2160p adaptive stream load latency was the reason the prior 25s run had not yet reached `FileLoaded`.
+
+## 2026-12-02 — VOT Mode-Switching Failure Investigation (Read-Only)
+- Confirmed why Standard Voices fails after switching back from a failed Live Voices attempt: `src/player/view.rs:2862` gates `start_vot_translation` on `if player.vot_status().is_some()`, which was cleared to `None` when Live Voices failed (`src/player/controller.rs:1985`).
+
+## 2026-12-02 — VOT Mode-Switching Fix
+- Fixed `vot-live-voices` toggle in `src/player/view.rs` via `Player::on_vot_voice_style_changed` (`src/player/controller.rs`): restarts/starts VOT whenever `playback_ready && video.is_some()`, even if `vot_status` was cleared to `None` by a prior failure.
+- Full serial suite PASS; release build PASS. Interactive `Standard → Live → Standard` UI test still pending.
+
+## 2026-12-02 — Live Voices Failure Root Cause (`status=7`)
+- Confirmed on `https://youtu.be/5zb2DTOSzDM`: Yandex returns `http_status=200, status=7 (SESSION_REQUIRED), is_lively_voice=true, has_url=false, message=None` with empty `translation_id`. Live Voices requires an authenticated Yandex session.
+
+## 2026-12-02 — Live Voices Authentication Requirements (Read-Only)
+- Confirmed from `ilyhalight/voice-over-translation` (`src/stores/account.ts`, `src/modules/auth/window.ts`, `src/core/translationAuthError.ts`) that Live Voices uses an explicit Yandex OAuth `apiToken` (`votClient.provider.apiToken`), not browser cookies.
+- Desktop integration should not scrape browser cookies; an explicit OAuth `apiToken` flow is required if Live Voices is to be supported.
+
+## 2026-12-02 — Yandex OAuth Investigation & Desktop Design (Read-Only)
+- Confirmed from `src/modules/auth/yandex.ts` that reference VOT uses OAuth 2.0 Authorization Code + PKCE (`S256`) with no `client_secret`, `expires_in` tracking, and no refresh token.
+- Prepared minimal Desktop architecture (loopback OAuth + Windows Credential Manager/DPAPI + `YandexVotClient::api_token` + `status=7` handling). No source code modified.
+
+## 2026-12-02 — `@vot.js/core` `apiToken` Protocol Verified (Read-Only)
+- Confirmed from `@vot.js/core` (`^3.2.5`) `yandex.ts`: `Authorization: OAuth <apiToken>` is sent on `/video-translation/translate` (creation and polling) only when `useLivelyVoice` is `true`.
+
+## 2026-12-02 — Final OAuth Implementation Specification (Read-Only)
+- Confirmed `https://oauth.yandex.ru/verification_code` is incompatible with `127.0.0.1` loopback; safest minimal Windows flow is system-browser PKCE (`S256`) + user-pasted verification code (or manual token) + Windows Credential Manager/DPAPI storage + `Authorization: OAuth <token>` on Live Voices `/video-translation/translate` requests only.
+
+## 2026-12-02 — Yandex OAuth MVP Implemented
+- Implemented `src/vot/oauth.rs` (PKCE `S256`, `verification_code` / URL parser with `state` validation, token exchange, Windows DPAPI storage) and wired `Authorization: OAuth <token>` header isolation in `src/vot/provider.rs`.
+- `vot::` tests PASS (37 passed, 0 failed, 5 ignored); release build PASS. Settings UI wiring and live OAuth verification remain pending.
+
+## 2026-12-02 — Yandex OAuth Settings UI & `status=7` Lifecycle
+- Wired Yandex Live Voices OAuth UI in `src/ui/pages/settings.rs` (`Section::Player`) and `status=7` expired-token clearing in `src/vot/provider.rs`.
+- `vot::` tests PASS; release build PASS. Live Voices E2E with a real Yandex account remains unverified.
+
+## 2026-12-02 — Final Static Audit of Yandex OAuth
+- Static audit passed: DPAPI isolation, no secret logging, Standard Voices header isolation, error handling (corrupt DPAPI, expired token, failed exchange, `status=7`), and neutral `"Signed in to Yandex"` status label.
+- `vot::` tests PASS; release build PASS. Real-account Live Voices E2E remains unverified.
+
+## 2026-12-02 — Yandex OAuth / Live Voices E2E Test Checklist Ready
+- Release binary: `D:\Develop\Stream-Tube-Desktop-integration\target\release\streamtube.exe` (43,670,528 bytes, `2026-12-02 13:17:43`, SHA-256 `6040EE947B7522FB99833AAC874FCAA51A5AF5DF16F9119BE9C6FF787888FBD9`).
+- Real-account Live Voices E2E remains unverified until executed on the installed binary.

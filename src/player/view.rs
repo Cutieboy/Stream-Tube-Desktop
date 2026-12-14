@@ -2856,13 +2856,9 @@ impl PlayerView {
                     .on_click(cx.listener(|view, _, _, cx| {
                         let next_mode = !store::settings_snapshot().vot_use_lively_voice;
                         store::update_settings(|settings| settings.vot_use_lively_voice = next_mode);
-                        // Replace the active VOT track without reloading the video.
+                        // Replace or start VOT on the current stream without reloading the video.
                         view.player.update(cx, |player, cx| {
-                            if let Some(video_id) = player.video.as_ref().map(|video| video.id.clone()) {
-                                if player.vot_status().is_some() {
-                                    player.start_vot_translation(&video_id, cx);
-                                }
-                            }
+                            player.on_vot_voice_style_changed(cx);
                         });
                         cx.notify();
                     })),

@@ -77,6 +77,7 @@ pub struct YandexVotClient<T> {
     session: Option<(SigningSession, SystemTime)>,
     active_request: Option<TranslationRequest>,
     active_translation_id: Option<String>,
+    api_token: Option<String>,
 }
 
 impl YandexVotClient<AppHttpTransport> {
@@ -88,12 +89,13 @@ impl YandexVotClient<AppHttpTransport> {
             std::env::var(CLIENT_KEY_ENV).unwrap_or_else(|_| DEFAULT_CLIENT_KEY.to_owned());
         let api_origin =
             std::env::var(API_ORIGIN_ENV).unwrap_or_else(|_| DEFAULT_API_ORIGIN.to_owned());
-        Self::new(
+        let client = Self::new(
             &api_origin,
             client_key.into_bytes(),
             COMPONENT_VERSION,
             AppHttpTransport,
-        )
+        )?;
+        Ok(client.with_api_token(super::oauth::load_valid_token()))
     }
 }
 
@@ -135,7 +137,13 @@ impl<T: BinaryTransport> YandexVotClient<T> {
             session: None,
             active_request: None,
             active_translation_id: None,
+            api_token: None,
         })
+    }
+
+    pub fn with_api_token(mut self, token: Option<String>) -> Self {
+        self.api_token = token.filter(|t| !t.trim().is_empty());
+        self
     }
 
     fn url(&self, path: &str) -> String {
@@ -262,6 +270,11 @@ impl<T: BinaryTransport> YandexVotClient<T> {
             TRANSLATION_PATH,
             &body,
         ));
+        if request.use_lively_voice {
+            if let Some(token) = self.api_token.as_deref() {
+                headers.push(("Authorization".to_owned(), format!("OAuth {token}")));
+            }
+        }
         let response = self
             .transport
             .send("POST", &self.url(TRANSLATION_PATH), &headers, &body)
@@ -272,13 +285,27 @@ impl<T: BinaryTransport> YandexVotClient<T> {
 
         let decoded = proto::decode_translation_response(&response.body)
             .context("invalid VOT translation response")?;
-        if decoded.status != 0 && decoded.translation_id.is_empty() {
-            bail!("VOT translation response omitted its translation ID");
+        if decoded.status != 0 && decoded.status != 7 && decoded.translation_id.is_empty() {
+            bail!(
+                "VOT translation response omitted its translation ID (http_status={}, status={}, is_lively_voice={}, has_url={}, message={:?})",
+                response.status,
+                decoded.status,
+                decoded.is_lively_voice,
+                decoded.url.as_deref().is_some_and(|u| !u.trim().is_empty()),
+                decoded.message
+            );
         }
         Ok(decoded)
     }
 
     fn reply_from_translation(response: proto::TranslationResponse) -> Result<ProviderReply> {
+        Self::reply_from_translation_with_auth(response, false)
+    }
+
+    fn reply_from_translation_with_auth(
+        response: proto::TranslationResponse,
+        has_api_token: bool,
+    ) -> Result<ProviderReply> {
         let translation_id = response.translation_id;
         let remaining = response
             .remaining_time
@@ -325,7 +352,13 @@ impl<T: BinaryTransport> YandexVotClient<T> {
                 remaining,
             }),
             6 => Ok(ProviderReply::AudioRequested { translation_id }),
-            7 => bail!("Yandex requires an authenticated session for this translation"),
+            7 => {
+                if has_api_token {
+                    super::oauth::clear_token();
+                    bail!("Yandex Live Voices session expired; please sign in again");
+                }
+                bail!("Yandex Live Voices requires signing in with a Yandex account");
+            }
             status => bail!("Yandex returned an unknown translation status {status}"),
         }
     }
@@ -447,7 +480,7 @@ impl<T: BinaryTransport> TranslationProvider for YandexVotClient<T> {
             bail!("a VOT translation is already active in this client");
         }
         let response = self.request_translation(request)?;
-        let reply = Self::reply_from_translation(response)?;
+        let reply = Self::reply_from_translation_with_auth(response, self.api_token.is_some())?;
         let translation_id = match &reply {
             ProviderReply::Waiting { translation_id, .. }
             | ProviderReply::AudioRequested { translation_id }
@@ -498,7 +531,7 @@ impl<T: BinaryTransport> TranslationProvider for YandexVotClient<T> {
         if response.translation_id != translation_id {
             bail!("Yandex changed the active translation ID");
         }
-        Self::reply_from_translation(response)
+        Self::reply_from_translation_with_auth(response, self.api_token.is_some())
     }
 }
 
@@ -735,6 +768,58 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn status_7_distinguishes_missing_token_from_expired_token_and_never_falls_back() {
+        let body = translation_response(7, "", None);
+        let resp_no_tok = proto::decode_translation_response(&body).unwrap();
+        let err_no_tok = YandexVotClient::<MockTransport>::reply_from_translation_with_auth(resp_no_tok, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err_no_tok.contains("requires signing in"));
+        assert!(!should_fallback_to_standard(true, &err_no_tok));
+
+        let resp_with_tok = proto::decode_translation_response(&body).unwrap();
+        let err_with_tok = YandexVotClient::<MockTransport>::reply_from_translation_with_auth(resp_with_tok, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err_with_tok.contains("session expired"));
+        assert!(!should_fallback_to_standard(true, &err_with_tok));
+    }
+
+    #[test]
+    fn api_token_header_is_isolated_to_live_voices_translation_requests() {
+        let mut live_client = mock_client().with_api_token(Some("oauth-tok-123".into()));
+        let mut req = TranslationRequest {
+            video_id: "vid".into(),
+            video_url: "https://www.youtube.com/watch?v=vid".into(),
+            duration_secs: 60,
+            source_language: Some("en".into()),
+            target_language: "ru".into(),
+            use_lively_voice: true,
+            video_title: "Test".into(),
+        };
+        let _ = live_client.begin(&req);
+        // Session creation must NOT carry Authorization
+        assert!(!live_client.transport.requests[0]
+            .2
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
+        // Live Voices translation MUST carry Authorization: OAuth <token>
+        assert!(live_client.transport.requests[1]
+            .2
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "OAuth oauth-tok-123"));
+
+        // Standard Voices must NOT carry Authorization even when token is configured
+        req.use_lively_voice = false;
+        let mut std_client = mock_client().with_api_token(Some("oauth-tok-123".into()));
+        let _ = std_client.begin(&req);
+        assert!(!std_client.transport.requests[1]
+            .2
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
     }
 
     #[test]

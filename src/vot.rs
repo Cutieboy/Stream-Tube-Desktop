@@ -30,6 +30,8 @@ pub fn translate_video(
 
 #[path = "vot/audio.rs"]
 mod audio;
+#[path = "vot/oauth.rs"]
+pub mod oauth;
 #[path = "vot/proto.rs"]
 mod proto;
 #[path = "vot/provider.rs"]
