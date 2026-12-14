@@ -1,5 +1,14 @@
 # Tasks — Native VOT
 
+## Upstream v1.0.7 + Yandex OAuth MVP + GitHub Migration — 2026-12-14
+
+- [x] Apply `stash@{0}` (Yandex OAuth MVP) and commit on `integration/upstream-1.0.7`.
+- [x] Merge upstream `v1.0.7` (`0d2435f680fdab078aab4e2c4e7e40e348a2b82d`) and resolve conflicts while preserving Native VOT, Smart Mix, and `vot_reload_retry`.
+- [x] Fix post-merge compilation and locale key parity (`ar`, `es-419`, `pl`, `pt`, `vi` synced to 1009 keys).
+- [x] Pass `cargo test --locked --features native-vot -- --test-threads=1` (300 passed, 0 failed, 50 ignored) and `cargo build --locked --release --features native-vot`.
+- [x] Push `integration/upstream-1.0.7` to `origin` (`Cutieboy/Stream-Tube-Desktop`) and clean up local `target/` build cache.
+- [ ] Real-account Yandex OAuth / Live Voices E2E verification.
+
 
 ## Диагностика отсутствующей русской озвучки — 2026-11-29
 

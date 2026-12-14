@@ -1,5 +1,18 @@
 # Current Status — Stream Tube Native VOT
 
+## Upstream v1.0.7 + Yandex OAuth MVP + GitHub Migration — 2026-12-14
+
+- **Canonical GitHub branch:** `Cutieboy/Stream-Tube-Desktop` (`integration/upstream-1.0.7`).
+- **Upstream integrated:** `Avaneesh-Inamdar/Stream-Tube-Desktop` `v1.0.7` (`0d2435f680fdab078aab4e2c4e7e40e348a2b82d`).
+- **Preserved local features:** Native VOT, Smart Mix (`vot_mixer`), `vot_reload_retry`, and Yandex OAuth MVP (`src/vot/oauth.rs`, `src/ui/pages/settings.rs`, `src/vot/provider.rs`) restored from `stash@{0}`.
+- **Locale parity:** 15 JSON locale files in `src/i18n/locales/`, 1009 keys each (`ar.json`, `es-419.json`, `pl.json`, `pt.json`, `vi.json` synced to 1009 keys).
+- **Verified checks:**
+  - `cargo check --locked --features native-vot`: PASS
+  - `cargo check --locked --no-default-features`: PASS
+  - `cargo test --locked --features native-vot -- --test-threads=1`: **300 passed, 0 failed, 50 ignored**
+  - `cargo build --locked --release --features native-vot`: PASS
+- **Remaining:** Real-account Yandex OAuth / Live Voices E2E verification; `D:\Programs\Stream Tube\streamtube.exe` preserved.
+
 
 ## Диагностика отсутствующей русской озвучки — 2026-11-29
 

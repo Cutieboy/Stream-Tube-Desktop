@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-14 — Upstream v1.0.7 integration, Yandex OAuth MVP, and GitHub migration
+
+- Integrated upstream `v1.0.7` (`0d2435f680fdab078aab4e2c4e7e40e348a2b82d`) into `integration/upstream-1.0.7`, reconciling `src/store.rs`, `src/player/controller.rs`, `src/player/view.rs`, `README.md`, `.gitignore`, and 15 locale JSON files (1009 keys each).
+- Restored and committed Yandex OAuth MVP (`src/vot/oauth.rs`, Settings UI, DPAPI storage, PKCE S256, `Authorization: OAuth <token>` isolation) from `stash@{0}`.
+- Preserved Native VOT, Smart Mix, and `vot_reload_retry` lifecycle logic.
+- Verified `cargo test --locked --features native-vot -- --test-threads=1` (300 passed, 0 failed, 50 ignored) and `cargo build --locked --release --features native-vot`.
+
 
 ## 2026-11-29 — Live Native VOT / pinned libmpv diagnostic
 
