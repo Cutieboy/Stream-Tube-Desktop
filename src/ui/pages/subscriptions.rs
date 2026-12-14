@@ -1,6 +1,6 @@
 use crate::api::types::*;
 use crate::i18n::{t, tf};
-use crate::store;
+use crate::store::{self, SubscriptionFilter as Kind};
 use crate::ui::app::{MenuItem, Route, confirm, navigate, open_menu, prompt_text};
 use crate::ui::cards::*;
 use crate::ui::widgets::*;
@@ -8,13 +8,6 @@ use crate::ui::*;
 use gpui_kit::component::input::{Input, InputState};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    All,
-    Videos,
-    Shorts,
-    Live,
-}
 
 #[derive(Clone, Default)]
 struct FeedSnapshot {
@@ -38,7 +31,6 @@ pub struct FeedPage {
     feed: FeedSnapshot,
     account_feed: Option<AccountFeed>,
     profile: Option<i64>,
-    kind: Kind,
     refreshing: bool,
     progress: Arc<(AtomicUsize, AtomicUsize)>,
     scroll: ListState,
@@ -53,7 +45,6 @@ impl FeedPage {
             feed: FeedSnapshot::default(),
             account_feed: None,
             profile: None,
-            kind: Kind::All,
             refreshing: false,
             progress: Arc::new((AtomicUsize::new(0), AtomicUsize::new(0))),
             scroll: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -63,7 +54,7 @@ impl FeedPage {
         };
         s.load_cached();
         let stale = s.feed.updated_at.map(|t| crate::api::json::now() - t > 30 * 60).unwrap_or(true);
-        if crate::api::auth::signed_in() || (stale && !store::subscriptions().is_empty()) {
+        if !crate::incognito::active() && (crate::api::auth::signed_in() || (stale && !store::subscriptions().is_empty())) {
             s.refresh(cx);
         }
         s
@@ -265,11 +256,15 @@ impl FeedPage {
 
 impl Render for FeedPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::incognito::active() {
+            return incognito_state("Subscriptions are hidden while Incognito is on.", cx).into_any_element();
+        }
         self.clear_stale_account_feed();
         let p = pal(cx);
         let s = store::settings_snapshot();
         let width = content_width(cx);
-        let min_width = if self.kind == Kind::Shorts { 200.0 } else { 300.0 };
+        let kind = if s.hide_shorts && s.subscription_filter == Kind::Shorts { Kind::All } else { s.subscription_filter };
+        let min_width = if kind == Kind::Shorts { 200.0 } else { 300.0 };
         let (columns, card_w) = grid_columns(width, min_width, window.rem_size());
         if store::subscriptions().is_empty() && !crate::api::auth::signed_in() {
             return div().size_full().p_6().child(
@@ -303,8 +298,8 @@ impl Render for FeedPage {
             if k == Kind::Shorts && s.hide_shorts {
                 continue;
             }
-            bar = bar.child(chip(SharedString::from(format!("k-{l}")), t(l), self.kind == k, cx).on_click(cx.listener(move |t, _, _, cx| {
-                t.kind = k;
+            bar = bar.child(chip(SharedString::from(format!("k-{l}")), t(l), kind == k, cx).on_click(cx.listener(move |_, _, _, cx| {
+                store::update_settings(|s| s.subscription_filter = k);
                 cx.notify();
             })));
         }
@@ -332,7 +327,6 @@ impl Render for FeedPage {
                     .child(pill("refresh", Some("refresh-cw"), "Refresh", cx).on_click(cx.listener(|t, _, _, cx| t.refresh(cx))))
                     .child(pill("manage", Some("users"), "Manage", cx).on_click(|_, window, cx| navigate(Route::Channels, window, cx))),
             );
-        let kind = self.kind;
         let videos = self.feed.videos.clone();
         let filtered = videos.iter().enumerate()
             .filter(|(_, v)| !store::is_filtered(v, &s))
@@ -348,7 +342,26 @@ impl Render for FeedPage {
 
         let rows = self.rows.clone();
         let body = if rows.is_empty() {
-            if self.refreshing { spinner(cx).into_any_element() } else { empty_state("inbox", "No videos", "", cx).into_any_element() }
+            if self.refreshing {
+                spinner(cx).into_any_element()
+            } else if kind == Kind::Shorts && !s.feed_include_shorts && (self.profile.is_some() || self.account_feed.is_none()) {
+                // Shorts are only fetched when the feed includes them (#275): say so
+                // instead of a bare "No videos", and offer to turn them on
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .child(empty_state("zap", "No videos", "", cx))
+                    .child(pill("include-shorts", Some("zap"), "Include Shorts in feed", cx).on_click(cx.listener(|this, _, _, cx| {
+                        store::update_settings(|s| s.feed_include_shorts = true);
+                        this.refresh(cx);
+                        cx.notify();
+                    })))
+                    .into_any_element()
+            } else {
+                empty_state("inbox", "No videos", "", cx).into_any_element()
+            }
         } else {
             list(self.scroll.clone(), move |index, _, cx| {
                 match &rows[index] {
@@ -430,7 +443,6 @@ mod feed_selection_tests {
             feed: feed("filtered"),
             account_feed: None,
             profile: Some(1),
-            kind: Kind::All,
             refreshing: false,
             progress: Arc::new((AtomicUsize::new(0), AtomicUsize::new(0))),
             scroll: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -488,6 +500,9 @@ impl ChannelsPage {
 
 impl Render for ChannelsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::incognito::active() {
+            return incognito_state("Subscriptions are hidden while Incognito is on.", cx).into_any_element();
+        }
         localize_placeholder(&self.filter, "Filter channels", window, cx);
         let p = pal(cx);
         let q = self.filter.read(cx).value().to_lowercase();
@@ -610,5 +625,6 @@ impl Render for ChannelsPage {
                     .child(list),
             ),
         )
+        .into_any_element()
     }
 }
