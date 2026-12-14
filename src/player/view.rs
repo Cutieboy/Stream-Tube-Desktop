@@ -4,7 +4,6 @@ use super::controller::{KeyboardFeedback, Player, CAPTION_MARGIN, caption_align_
 use crate::i18n::{t as translate, tf};
 use crate::api::json::format_duration;
 use crate::api::services;
-use crate::i18n::{t as translate, tf};
 use crate::store;
 use crate::ui::app::{Route, UiState, navigate, open_menu};
 use crate::ui::cards::download_menu_items;
@@ -2941,17 +2940,6 @@ impl PlayerView {
                 this.menu = if this.menu.is_some() || just_closed { None } else { Some(Menu::Main) };
                 cx.notify();
             })))
-            .when(!self.pip && !narrow, |d| {
-                d.child(ctl_btn("c-pip", "picture-in-picture").tooltip(control_tip("Miniplayer", "i")).on_click(|_, window, cx| {
-                    if store::settings_snapshot().pip_always_on_top {
-                        crate::ui::app::exit_fullscreen(window, cx);
-                        crate::ui::pip::open(cx);
-                    } else {
-                        Some(Menu::Main)
-                    };
-                    cx.notify();
-                })),
-            )
             .when(!self.pip && !narrow, |d| {
                 d.child(
                     ctl_btn("c-pip", "picture-in-picture").on_click(|_, window, cx| {

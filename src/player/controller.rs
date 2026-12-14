@@ -4345,6 +4345,53 @@ mod caption_tests {
     }
 }
 
+#[cfg(feature = "native-vot")]
+fn effective_vot_mixer_settings(
+    preview: Option<VotMixerSettings>,
+    persisted: VotMixerSettings,
+) -> VotMixerSettings {
+    preview.unwrap_or(persisted)
+}
+
+#[cfg(feature = "native-vot")]
+fn update_vot_mixer_preview(
+    preview: &mut Option<VotMixerSettings>,
+    settings: VotMixerSettings,
+    persist: bool,
+) -> bool {
+    if persist {
+        *preview = None;
+        true
+    } else {
+        *preview = Some(settings);
+        false
+    }
+}
+
+#[cfg(feature = "native-vot")]
+fn clear_vot_mixer_preview(preview: &mut Option<VotMixerSettings>) {
+    *preview = None;
+}
+
+#[cfg(feature = "native-vot")]
+fn active_vot_graph_ids(
+    cancelled: bool,
+    current_video_id: Option<&str>,
+    job_video_id: Option<&str>,
+    original_audio_id: Option<i64>,
+    translated_audio_id: Option<i64>,
+) -> Option<(i64, i64)> {
+    if cancelled || current_video_id.is_none() || current_video_id != job_video_id {
+        return None;
+    }
+    match (original_audio_id, translated_audio_id) {
+        (Some(original), Some(translated)) if original >= 0 && translated >= 0 && original != translated => {
+            Some((original, translated))
+        }
+        _ => None,
+    }
+}
+
 fn clamp_seek(t: f64, duration: f64) -> f64 {
     if duration > 0.0 {
         t.clamp(0.0, (duration - 0.1).max(0.0))
