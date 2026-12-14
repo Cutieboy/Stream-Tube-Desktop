@@ -4679,3 +4679,63 @@ mod caption_align_tests {
         assert_eq!(old.caption_align, "center");
     }
 }
+
+#[cfg(all(test, feature = "native-vot"))]
+mod vot_mixer_controller_tests {
+    use super::{
+        VotMixerSettings, active_vot_graph_ids, effective_vot_mixer_settings,
+        update_vot_mixer_preview,
+    };
+
+    #[test]
+    fn preview_overrides_persisted_settings_until_release() {
+        let persisted = VotMixerSettings::default();
+        let mut preview = None;
+        let mut changed = persisted;
+        changed.original_volume = 0.42;
+
+        assert!(!update_vot_mixer_preview(&mut preview, changed, false));
+        assert_eq!(effective_vot_mixer_settings(preview, persisted), changed);
+
+        assert!(update_vot_mixer_preview(&mut preview, changed, true));
+        assert!(preview.is_none());
+        assert_eq!(effective_vot_mixer_settings(preview, persisted), persisted);
+    }
+
+    #[test]
+    fn inactive_or_pending_voice_over_has_no_owned_graph_ids() {
+        assert_eq!(
+            active_vot_graph_ids(false, Some("video-a"), Some("video-a"), Some(1), None),
+            None
+        );
+        assert_eq!(
+            active_vot_graph_ids(false, Some("video-a"), Some("video-a"), None, Some(2)),
+            None
+        );
+        assert_eq!(
+            active_vot_graph_ids(false, Some("video-a"), Some("video-a"), None, None),
+            None
+        );
+    }
+
+    #[test]
+    fn active_voice_over_requires_both_owned_track_ids_for_current_video() {
+        assert_eq!(
+            active_vot_graph_ids(false, Some("video-a"), Some("video-a"), Some(3), Some(9)),
+            Some((3, 9))
+        );
+        assert_eq!(
+            active_vot_graph_ids(false, Some("video-b"), Some("video-a"), Some(3), Some(9)),
+            None
+        );
+        assert_eq!(
+            active_vot_graph_ids(true, Some("video-a"), Some("video-a"), Some(3), Some(9)),
+            None
+        );
+        assert_eq!(
+            active_vot_graph_ids(false, Some("video-a"), Some("video-a"), Some(3), Some(3)),
+            None
+        );
+    }
+}
+
