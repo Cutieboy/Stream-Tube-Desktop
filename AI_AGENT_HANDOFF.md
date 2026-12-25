@@ -1,5 +1,13 @@
 # AI Agent Handoff — Stream Tube / Native VOT
 
+## Canonical GitHub State — 2026-12-25
+
+- **Canonical repository:** `https://github.com/Cutieboy/Stream-Tube-Desktop`
+- **Active branch:** `integration/upstream-1.0.7` (PR #1, kept open in Draft state).
+- **Upstream base:** `v1.2.0` (`293562d6122cd546f651748ca5001fde9b291d4e`), merged on top of `0203676bd2a0acb75ca6cf468fd3eb90240900e5`.
+- **Verified baseline:** `cargo check --locked --no-default-features` PASS, `cargo test --locked --features native-vot -- --test-threads=1` (329 passed, 0 failed, 51 ignored), `cargo build --locked --release --features native-vot` PASS.
+- **Next recommended task:** Real-account Yandex OAuth / Live Voices E2E verification using authorized video ID `L3YkPyaQCKc`, followed by a separate update for post-`v1.2.0` `upstream/main` commits (53 commits ahead of `v1.2.0`).
+
 ## Canonical GitHub State — 2026-12-14
 
 - **Canonical repository:** `https://github.com/Cutieboy/Stream-Tube-Desktop`

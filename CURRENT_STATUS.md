@@ -1,5 +1,18 @@
 # Current Status — Stream Tube Native VOT
 
+## Upstream v1.2.0 Integration — 2026-12-25
+
+- **Canonical GitHub branch:** `Cutieboy/Stream-Tube-Desktop` (`integration/upstream-1.0.7`, PR #1 Draft).
+- **Upstream integrated:** `Avaneesh-Inamdar/Stream-Tube-Desktop` `v1.2.0` (`293562d6122cd546f651748ca5001fde9b291d4e`).
+- **Previous head:** `0203676bd2a0acb75ca6cf468fd3eb90240900e5`.
+- **Preserved local features:** Native VOT, Smart Mix (`vot_mixer`), `vot_reload_retry`, Yandex OAuth 2.0 (PKCE S256 + DPAPI + Live-only header isolation), `default = ["native-vot"]`, and both proxy regression tests (`unknown_length_with_a_failed_upstream_probe_is_502`, `unknown_length_with_an_empty_upstream_response_is_502`).
+- **Locale parity:** 15 JSON locale files in `src/i18n/locales/`, 1038 keys each.
+- **Verified checks:**
+  - `cargo check --locked --no-default-features`: PASS
+  - `cargo test --locked --features native-vot -- --test-threads=1`: **329 passed, 0 failed, 51 ignored**
+  - `cargo build --locked --release --features native-vot`: PASS
+- **Remaining:** Real-account Yandex OAuth / Live Voices E2E verification (authorized video ID `L3YkPyaQCKc`); 53 post-`v1.2.0` commits on `upstream/main` left for a separate update.
+
 ## Upstream v1.0.7 + Yandex OAuth MVP + GitHub Migration — 2026-12-14
 
 - **Canonical GitHub branch:** `Cutieboy/Stream-Tube-Desktop` (`integration/upstream-1.0.7`).

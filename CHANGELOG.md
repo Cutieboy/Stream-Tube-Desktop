@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-25 — Upstream v1.2.0 integration
+
+- Merged upstream release `v1.2.0` (`293562d6122cd546f651748ca5001fde9b291d4e`) into `integration/upstream-1.0.7` (previous head `0203676bd2a0acb75ca6cf468fd3eb90240900e5`).
+- Resolved 4 conflicted files (`README.md`, `src/player/controller.rs`, `src/player/mpv.rs`, `src/player/view.rs`), preserving Native VOT, Smart Mix (`vot_mixer`), Yandex OAuth/PKCE/DPAPI, `default = ["native-vot"]`, and both proxy 502 regression tests.
+- Locale parity: 15 JSON files in `src/i18n/locales/`, 1038 keys each.
+- Verified `cargo check --locked --no-default-features`, `cargo test --locked --features native-vot -- --test-threads=1` (329 passed, 0 failed, 51 ignored), and `cargo build --locked --release --features native-vot`.
+
 ## 2026-12-14 — Upstream v1.0.7 integration, Yandex OAuth MVP, and GitHub migration
 
 - Integrated upstream `v1.0.7` (`0d2435f680fdab078aab4e2c4e7e40e348a2b82d`) into `integration/upstream-1.0.7`, reconciling `src/store.rs`, `src/player/controller.rs`, `src/player/view.rs`, `README.md`, `.gitignore`, and 15 locale JSON files (1009 keys each).

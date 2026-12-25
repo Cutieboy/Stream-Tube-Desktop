@@ -1,5 +1,14 @@
 # Tasks — Native VOT
 
+## Upstream v1.2.0 Integration — 2026-12-25
+
+- [x] Merge upstream `v1.2.0` (`293562d6122cd546f651748ca5001fde9b291d4e`) into `integration/upstream-1.0.7`.
+- [x] Resolve conflicts in `README.md`, `src/player/controller.rs`, `src/player/mpv.rs`, and `src/player/view.rs`.
+- [x] Preserve `default = ["native-vot"]`, Native VOT, Smart Mix, Yandex OAuth/PKCE/DPAPI, locale parity (15 × 1038 keys), and both proxy 502 regression tests.
+- [x] Pass `cargo check --locked --no-default-features`, `cargo test --locked --features native-vot -- --test-threads=1` (329 passed, 0 failed, 51 ignored), and `cargo build --locked --release --features native-vot`.
+- [ ] Real-account Yandex OAuth / Live Voices E2E verification (`L3YkPyaQCKc`).
+- [ ] Review/integrate post-`v1.2.0` `upstream/main` commits in a separate update.
+
 ## Upstream v1.0.7 + Yandex OAuth MVP + GitHub Migration — 2026-12-14
 
 - [x] Apply `stash@{0}` (Yandex OAuth MVP) and commit on `integration/upstream-1.0.7`.
