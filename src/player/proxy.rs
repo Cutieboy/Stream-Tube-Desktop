@@ -1610,9 +1610,55 @@ mod range_prefetch_tests {
         client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         write!(client, "GET /{}/p/{id} HTTP/1.1\r\nHost: localhost\r\n{initial_range}Connection: close\r\n\r\n", p.token).unwrap();
         let mut result = Vec::new();
-        let read = client.read_to_end(&mut result);
+        let read = if timeout {
+            (|| -> std::io::Result<()> {
+                let mut reader = std::io::BufReader::new(client);
+                let header_end = loop {
+                    let mut line = Vec::new();
+                    let n = std::io::BufRead::read_until(&mut reader, b'\n', &mut line)?;
+                    if n == 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "EOF before HTTP headers completed",
+                        ));
+                    }
+                    result.extend_from_slice(&line);
+                    if result.ends_with(b"\r\n\r\n") {
+                        break result.len();
+                    }
+                };
+                let headers = String::from_utf8_lossy(&result[..header_end]);
+                let content_length = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("missing or invalid Content-Length in headers: {headers}"),
+                        )
+                    })?;
+                let mut body = vec![0u8; content_length];
+                reader.read_exact(&mut body)?;
+                result.extend_from_slice(&body);
+                Ok(())
+            })()
+        } else {
+            client.read_to_end(&mut result).map(|_| ())
+        };
         server.join().unwrap();
-        read.unwrap();
+        if let Err(err) = read {
+            panic!(
+                "interrupted_pass read failed: kind={:?} len={} err={err} bytes={:?}",
+                err.kind(),
+                result.len(),
+                String::from_utf8_lossy(&result)
+            );
+        }
         result
     }
 
