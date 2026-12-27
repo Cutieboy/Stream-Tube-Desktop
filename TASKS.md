@@ -1,5 +1,12 @@
 # Tasks — Native VOT
 
+## Native VOT Optimization — 2026-12-27
+
+- [x] Reduce default Yandex VOT polling interval to 10s, cap adaptive delay at 15s, respect server `Retry-After` (1–60s), and bound transient HTTP `429`/`503` retries at 2.
+- [x] Add 30-min in-memory translation cache with `(video_id, source_lang, target_lang, use_lively_voice)` key, URL expiry/accessibility validation, and per-key singleflight deduplication.
+- [x] Investigate active YouTube audio stream reuse vs. Morphe (`dual-vot-patches`), measure `yt-dlp` latency and bitrate overhead on `L3YkPyaQCKc`, and document exact architectural blockers.
+- [ ] Real-account Yandex OAuth / Live Voices E2E verification (`L3YkPyaQCKc`).
+
 ## Upstream v1.2.0 Integration — 2026-12-25
 
 - [x] Merge upstream `v1.2.0` (`293562d6122cd546f651748ca5001fde9b291d4e`) into `integration/upstream-1.0.7`.

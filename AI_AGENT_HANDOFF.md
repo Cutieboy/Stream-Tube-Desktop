@@ -1,5 +1,11 @@
 # AI Agent Handoff — Stream Tube / Native VOT
 
+## Native VOT Optimization State — 2026-12-27
+
+- **Branch / PR:** `integration/upstream-1.0.7` (PR #1, kept open in Draft state), built on baseline `04d156ad9244705f9b8e88ead19e34b5fc2b4f56`.
+- **Changes:** Adaptive polling (`src/vot/provider.rs`, `src/api/http.rs`), 30-min in-memory cache + singleflight deduplication (`src/vot/cache.rs`, `src/vot.rs`, `src/vot/oauth.rs`, `src/player/controller.rs`), and Objective 3 audit documented in `docs/vot/INTEGRATION_NOTES.md`.
+- **Next recommended task:** Real-account Yandex OAuth / Live Voices E2E verification (`L3YkPyaQCKc`), then consider a separate update for post-`v1.2.0` `upstream/main` commits.
+
 ## Canonical GitHub State — 2026-12-25
 
 - **Canonical repository:** `https://github.com/Cutieboy/Stream-Tube-Desktop`

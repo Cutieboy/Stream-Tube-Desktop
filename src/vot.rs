@@ -20,16 +20,28 @@ pub fn translate_video(
     request: &TranslationRequest,
     cancel: &AtomicBool,
 ) -> anyhow::Result<TranslationAudio> {
-    let mut client = provider::YandexVotClient::from_environment()?;
-    let translated = provider::translate_video_with_audio(&mut client, request, cancel, 120)?;
-    Ok(TranslationAudio {
-        audio_url: translated.audio_url,
-        used_lively_voice: translated.used_lively_voice,
+    cache::shared_cache().get_or_translate(request, cancel, |req, cancel| {
+        let mut client = provider::YandexVotClient::from_environment()?;
+        let translated = provider::translate_video_with_audio(&mut client, req, cancel, 120)?;
+        Ok(TranslationAudio {
+            audio_url: translated.audio_url,
+            used_lively_voice: translated.used_lively_voice,
+        })
     })
+}
+
+pub fn invalidate_cached_translation(request: &TranslationRequest) {
+    cache::shared_cache().invalidate(request);
+}
+
+pub(crate) fn invalidate_live_voice_cache() {
+    cache::shared_cache().invalidate_live_voices();
 }
 
 #[path = "vot/audio.rs"]
 mod audio;
+#[path = "vot/cache.rs"]
+mod cache;
 #[path = "vot/oauth.rs"]
 pub mod oauth;
 #[path = "vot/proto.rs"]

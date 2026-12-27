@@ -29,16 +29,50 @@ const API_ORIGIN_ENV: &str = "STREAMTUBE_VOT_API_ORIGIN";
 const SESSION_PATH: &str = "/session/create";
 const TRANSLATION_PATH: &str = "/video-translation/translate";
 const AUDIO_PATH: &str = "/video-translation/audio";
-const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(10);
+pub(crate) const MIN_POLL_INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const MAX_POLL_INTERVAL: Duration = Duration::from_secs(15);
+pub(crate) const MAX_SERVER_RETRY_AFTER: Duration = Duration::from_secs(60);
+const MAX_CONSECUTIVE_TRANSIENT_RETRIES: usize = 2;
 const SESSION_MODULE: &str = "video-translation";
 const SESSION_EXPIRY_SKEW: Duration = Duration::from_secs(30);
 
 const VOT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 YaBrowser/26.11.0.0 Safari/537.36";
 
+#[derive(Debug)]
+struct RetryableHttpError {
+    status: u16,
+    retry_after: Option<Duration>,
+}
+
+impl std::fmt::Display for RetryableHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "VOT translation request returned HTTP {}", self.status)
+    }
+}
+
+impl std::error::Error for RetryableHttpError {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransportResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    pub retry_after: Option<Duration>,
+}
+
+pub(crate) fn compute_poll_delay(
+    remaining_time: Option<i32>,
+    server_retry_after: Option<Duration>,
+) -> Duration {
+    if let Some(retry_after) = server_retry_after {
+        return retry_after.clamp(MIN_POLL_INTERVAL, MAX_SERVER_RETRY_AFTER);
+    }
+    match remaining_time {
+        Some(seconds) if seconds > 0 => {
+            Duration::from_secs(seconds as u64).clamp(MIN_POLL_INTERVAL, MAX_POLL_INTERVAL)
+        }
+        _ => DEFAULT_POLL_INTERVAL,
+    }
 }
 
 pub trait BinaryTransport {
@@ -64,8 +98,13 @@ impl BinaryTransport for AppHttpTransport {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<TransportResponse> {
-        let (status, body) = crate::api::http::request_bytes(method, url, body, headers)?;
-        Ok(TransportResponse { status, body })
+        let (status, body, retry_after) =
+            crate::api::http::request_bytes_with_retry_after(method, url, body, headers)?;
+        Ok(TransportResponse {
+            status,
+            body,
+            retry_after,
+        })
     }
 }
 
@@ -229,7 +268,7 @@ impl<T: BinaryTransport> YandexVotClient<T> {
     fn request_translation(
         &mut self,
         request: &TranslationRequest,
-    ) -> Result<proto::TranslationResponse> {
+    ) -> Result<(proto::TranslationResponse, Option<Duration>)> {
         Self::validate_video_url(&request.video_url)?;
         let body = proto::TranslationRequest {
             url: request.video_url.clone(),
@@ -279,6 +318,13 @@ impl<T: BinaryTransport> YandexVotClient<T> {
             .transport
             .send("POST", &self.url(TRANSLATION_PATH), &headers, &body)
             .context("VOT translation request failed")?;
+        if response.status == 429 || response.status == 503 {
+            return Err(RetryableHttpError {
+                status: response.status,
+                retry_after: response.retry_after,
+            }
+            .into());
+        }
         if response.status != 200 {
             bail!("VOT translation request returned HTTP {}", response.status);
         }
@@ -295,22 +341,24 @@ impl<T: BinaryTransport> YandexVotClient<T> {
                 decoded.message
             );
         }
-        Ok(decoded)
+        Ok((decoded, response.retry_after))
     }
 
     fn reply_from_translation(response: proto::TranslationResponse) -> Result<ProviderReply> {
-        Self::reply_from_translation_with_auth(response, false)
+        Self::reply_from_translation_with_auth(response, false, None)
     }
 
     fn reply_from_translation_with_auth(
         response: proto::TranslationResponse,
         has_api_token: bool,
+        server_retry_after: Option<Duration>,
     ) -> Result<ProviderReply> {
         let translation_id = response.translation_id;
         let remaining = response
             .remaining_time
             .filter(|seconds| *seconds >= 0)
             .map(|seconds| Duration::from_secs(seconds as u64));
+        let poll_delay = compute_poll_delay(response.remaining_time, server_retry_after);
 
         match response.status {
             0 => Ok(ProviderReply::Failed {
@@ -335,7 +383,7 @@ impl<T: BinaryTransport> YandexVotClient<T> {
                     Ok(ProviderReply::Partial {
                         translation_id,
                         audio_url,
-                        retry_after: Some(DEFAULT_POLL_INTERVAL),
+                        retry_after: Some(poll_delay),
                         used_lively_voice: response.is_lively_voice,
                     })
                 } else {
@@ -348,7 +396,7 @@ impl<T: BinaryTransport> YandexVotClient<T> {
             }
             2 | 3 => Ok(ProviderReply::Waiting {
                 translation_id,
-                retry_after: Some(DEFAULT_POLL_INTERVAL),
+                retry_after: Some(poll_delay),
                 remaining,
             }),
             6 => Ok(ProviderReply::AudioRequested { translation_id }),
@@ -479,8 +527,12 @@ impl<T: BinaryTransport> TranslationProvider for YandexVotClient<T> {
         if self.active_request.is_some() {
             bail!("a VOT translation is already active in this client");
         }
-        let response = self.request_translation(request)?;
-        let reply = Self::reply_from_translation_with_auth(response, self.api_token.is_some())?;
+        let (response, server_retry_after) = self.request_translation(request)?;
+        let reply = Self::reply_from_translation_with_auth(
+            response,
+            self.api_token.is_some(),
+            server_retry_after,
+        )?;
         let translation_id = match &reply {
             ProviderReply::Waiting { translation_id, .. }
             | ProviderReply::AudioRequested { translation_id }
@@ -527,11 +579,15 @@ impl<T: BinaryTransport> TranslationProvider for YandexVotClient<T> {
             bail!("poll request does not match the active VOT translation");
         }
 
-        let response = self.request_translation(&request)?;
+        let (response, server_retry_after) = self.request_translation(&request)?;
         if response.translation_id != translation_id {
             bail!("Yandex changed the active translation ID");
         }
-        Self::reply_from_translation_with_auth(response, self.api_token.is_some())
+        Self::reply_from_translation_with_auth(
+            response,
+            self.api_token.is_some(),
+            server_retry_after,
+        )
     }
 }
 
@@ -612,6 +668,20 @@ pub fn translate_video_with_audio<T: BinaryTransport>(
     cancel: &AtomicBool,
     max_polls: usize,
 ) -> Result<TranslatedAudio> {
+    translate_video_with_audio_with_sleeper(client, request, cancel, max_polls, wait_cancellable)
+}
+
+fn translate_video_with_audio_with_sleeper<T, S>(
+    client: &mut YandexVotClient<T>,
+    request: &TranslationRequest,
+    cancel: &AtomicBool,
+    max_polls: usize,
+    mut sleeper: S,
+) -> Result<TranslatedAudio>
+where
+    T: BinaryTransport,
+    S: FnMut(&AtomicBool, Duration) -> Result<()>,
+{
     if max_polls == 0 {
         bail!("VOT translation requires at least one poll");
     }
@@ -622,7 +692,26 @@ pub fn translate_video_with_audio<T: BinaryTransport>(
     let mut job = TranslationJob::new();
     job.start()
         .map_err(|_| anyhow::anyhow!("could not start VOT job"))?;
-    let first_reply = client.begin(request)?;
+    let mut consecutive_transient_errors = 0usize;
+    let first_reply = loop {
+        match client.begin(request) {
+            Ok(reply) => {
+                consecutive_transient_errors = 0;
+                break reply;
+            }
+            Err(err) => {
+                if let Some(retryable) = err.downcast_ref::<RetryableHttpError>()
+                    && consecutive_transient_errors < MAX_CONSECUTIVE_TRANSIENT_RETRIES
+                {
+                    consecutive_transient_errors += 1;
+                    let delay = compute_poll_delay(None, retryable.retry_after);
+                    sleeper(cancel, delay)?;
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    };
     job.apply_reply(first_reply)
         .map_err(|_| anyhow::anyhow!("invalid initial VOT state transition"))?;
 
@@ -653,7 +742,13 @@ pub fn translate_video_with_audio<T: BinaryTransport>(
                     client.reset_translation();
                     let mut standard_request = request.clone();
                     standard_request.use_lively_voice = false;
-                    return translate_video_with_audio(client, &standard_request, cancel, max_polls);
+                    return translate_video_with_audio_with_sleeper(
+                        client,
+                        &standard_request,
+                        cancel,
+                        max_polls,
+                        sleeper,
+                    );
                 }
                 bail!("{message}");
             }
@@ -702,11 +797,28 @@ pub fn translate_video_with_audio<T: BinaryTransport>(
                     bail!("VOT translation exceeded the configured poll limit");
                 }
                 if !poll_immediately {
-                    wait_cancellable(cancel, retry_after.unwrap_or(DEFAULT_POLL_INTERVAL))?;
+                    sleeper(cancel, retry_after.unwrap_or(DEFAULT_POLL_INTERVAL))?;
                 }
                 poll_immediately = false;
                 polls += 1;
-                let reply = client.poll(&request.video_url, &translation_id)?;
+                let reply = match client.poll(&request.video_url, &translation_id) {
+                    Ok(reply) => {
+                        consecutive_transient_errors = 0;
+                        reply
+                    }
+                    Err(err) => {
+                        if let Some(retryable) = err.downcast_ref::<RetryableHttpError>()
+                            && consecutive_transient_errors < MAX_CONSECUTIVE_TRANSIENT_RETRIES
+                        {
+                            consecutive_transient_errors += 1;
+                            let delay = compute_poll_delay(None, retryable.retry_after);
+                            sleeper(cancel, delay)?;
+                            poll_immediately = true;
+                            continue;
+                        }
+                        return Err(err);
+                    }
+                };
                 job.apply_reply(reply)
                     .map_err(|_| anyhow::anyhow!("invalid VOT polling state transition"))?;
             }
@@ -758,10 +870,12 @@ mod tests {
                         body: vec![
                             0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
                         ],
+                        retry_after: None,
                     },
                     TransportResponse {
                         status: 200,
                         body: vec![0x08, 0x02],
+                        retry_after: None,
                     },
                 ]),
                 requests: Vec::new(),
@@ -774,16 +888,24 @@ mod tests {
     fn status_7_distinguishes_missing_token_from_expired_token_and_never_falls_back() {
         let body = translation_response(7, "", None);
         let resp_no_tok = proto::decode_translation_response(&body).unwrap();
-        let err_no_tok = YandexVotClient::<MockTransport>::reply_from_translation_with_auth(resp_no_tok, false)
-            .unwrap_err()
-            .to_string();
+        let err_no_tok = YandexVotClient::<MockTransport>::reply_from_translation_with_auth(
+            resp_no_tok,
+            false,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err_no_tok.contains("requires signing in"));
         assert!(!should_fallback_to_standard(true, &err_no_tok));
 
         let resp_with_tok = proto::decode_translation_response(&body).unwrap();
-        let err_with_tok = YandexVotClient::<MockTransport>::reply_from_translation_with_auth(resp_with_tok, true)
-            .unwrap_err()
-            .to_string();
+        let err_with_tok = YandexVotClient::<MockTransport>::reply_from_translation_with_auth(
+            resp_with_tok,
+            true,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err_with_tok.contains("session expired"));
         assert!(!should_fallback_to_standard(true, &err_with_tok));
     }
@@ -974,18 +1096,22 @@ mod tests {
                         body: vec![
                             0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
                         ],
+                        retry_after: None,
                     },
                     TransportResponse {
                         status: 200,
                         body: translation_response(6, translation_id, None),
+                        retry_after: None,
                     },
                     TransportResponse {
                         status: 200,
                         body: vec![0x08, 0x02],
+                        retry_after: None,
                     },
                     TransportResponse {
                         status: 200,
                         body: translation_response(1, translation_id, Some(target_url)),
+                        retry_after: None,
                     },
                 ]),
                 requests: Vec::new(),
@@ -1171,5 +1297,310 @@ mod tests {
         assert!(!session.secret_key.is_empty());
     }
 
+    fn translation_response_with_remaining(
+        status: u8,
+        translation_id: &str,
+        audio_url: Option<&str>,
+        remaining_time: i32,
+    ) -> Vec<u8> {
+        let mut body = translation_response(status, translation_id, audio_url);
+        body.push(0x28); // field 5 (remaining_time), varint
+        let mut v = remaining_time as i64 as u64;
+        while v >= 0x80 {
+            body.push(v as u8 | 0x80);
+            v >>= 7;
+        }
+        body.push(v as u8);
+        body
+    }
+
+    #[test]
+    fn poll_delay_uses_10s_default_15s_cap_and_respects_server_retry_after() {
+        assert_eq!(compute_poll_delay(None, None), Duration::from_secs(10));
+        assert_eq!(compute_poll_delay(Some(0), None), Duration::from_secs(10));
+        assert_eq!(compute_poll_delay(Some(-5), None), Duration::from_secs(10));
+        assert_eq!(compute_poll_delay(Some(5), None), Duration::from_secs(5));
+        assert_eq!(compute_poll_delay(Some(15), None), Duration::from_secs(15));
+        assert_eq!(compute_poll_delay(Some(600), None), Duration::from_secs(15));
+        assert_eq!(
+            compute_poll_delay(Some(600), Some(Duration::from_secs(22))),
+            Duration::from_secs(22)
+        );
+        assert_eq!(
+            compute_poll_delay(Some(5), Some(Duration::from_secs(0))),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            compute_poll_delay(None, Some(Duration::from_secs(300))),
+            Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn polling_loop_uses_adaptive_intervals_and_server_retry_after() {
+        let translation_id = "tid-poll";
+        let target_url = "https://example.invalid/ready.mp3";
+        let mut client = YandexVotClient::new(
+            "https://api.example.invalid",
+            b"fixture-client-key".to_vec(),
+            "26.11.1.1124",
+            MockTransport {
+                responses: VecDeque::from([
+                    TransportResponse {
+                        status: 200,
+                        body: vec![
+                            0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
+                        ],
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response_with_remaining(2, translation_id, None, 0),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response_with_remaining(3, translation_id, None, 120),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response_with_remaining(2, translation_id, None, 4),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response_with_remaining(2, translation_id, None, 5),
+                        retry_after: Some(Duration::from_secs(25)),
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response(1, translation_id, Some(target_url)),
+                        retry_after: None,
+                    },
+                ]),
+                requests: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let request = TranslationRequest {
+            video_id: "poll-vid".into(),
+            video_url: "https://www.youtube.com/watch?v=poll-vid".into(),
+            duration_secs: 180,
+            source_language: Some("en".into()),
+            target_language: "ru".into(),
+            use_lively_voice: false,
+            video_title: "Poll fixture".into(),
+        };
+        let mut sleeps = Vec::new();
+        let translated = translate_video_with_audio_with_sleeper(
+            &mut client,
+            &request,
+            &AtomicBool::new(false),
+            10,
+            |_, d| {
+                sleeps.push(d);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(translated.audio_url, target_url);
+        assert_eq!(
+            sleeps,
+            vec![
+                Duration::from_secs(10),
+                Duration::from_secs(15),
+                Duration::from_secs(4),
+                Duration::from_secs(25),
+            ]
+        );
+    }
+
+    #[test]
+    fn transient_http_429_and_503_retry_bounded_with_retry_after_and_prevent_storms() {
+        let request = TranslationRequest {
+            video_id: "retry-vid".into(),
+            video_url: "https://www.youtube.com/watch?v=retry-vid".into(),
+            duration_secs: 60,
+            source_language: Some("en".into()),
+            target_language: "ru".into(),
+            use_lively_voice: false,
+            video_title: "Retry fixture".into(),
+        };
+
+        // Recovery case: 429 on begin, waiting, 503 on poll, then ready.
+        let mut client = YandexVotClient::new(
+            "https://api.example.invalid",
+            b"fixture-client-key".to_vec(),
+            "26.11.1.1124",
+            MockTransport {
+                responses: VecDeque::from([
+                    TransportResponse {
+                        status: 200,
+                        body: vec![
+                            0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
+                        ],
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 429,
+                        body: Vec::new(),
+                        retry_after: Some(Duration::from_secs(18)),
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response_with_remaining(2, "tid-r", None, 6),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 503,
+                        body: Vec::new(),
+                        retry_after: Some(Duration::from_secs(12)),
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response(1, "tid-r", Some("https://example.invalid/ok.mp3")),
+                        retry_after: None,
+                    },
+                ]),
+                requests: Vec::new(),
+            },
+        )
+        .unwrap();
+        let mut sleeps = Vec::new();
+        let ok = translate_video_with_audio_with_sleeper(
+            &mut client,
+            &request,
+            &AtomicBool::new(false),
+            10,
+            |_, d| {
+                sleeps.push(d);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ok.audio_url, "https://example.invalid/ok.mp3");
+        assert_eq!(
+            sleeps,
+            vec![
+                Duration::from_secs(18),
+                Duration::from_secs(6),
+                Duration::from_secs(12),
+            ]
+        );
+
+        // Storm-prevention case: 3 consecutive 429s must stop after 2 retries.
+        let mut storm_client = YandexVotClient::new(
+            "https://api.example.invalid",
+            b"fixture-client-key".to_vec(),
+            "26.11.1.1124",
+            MockTransport {
+                responses: VecDeque::from([
+                    TransportResponse {
+                        status: 200,
+                        body: vec![
+                            0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
+                        ],
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 429,
+                        body: Vec::new(),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 429,
+                        body: Vec::new(),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 429,
+                        body: Vec::new(),
+                        retry_after: None,
+                    },
+                ]),
+                requests: Vec::new(),
+            },
+        )
+        .unwrap();
+        let mut storm_sleeps = Vec::new();
+        let err = translate_video_with_audio_with_sleeper(
+            &mut storm_client,
+            &request,
+            &AtomicBool::new(false),
+            10,
+            |_, d| {
+                storm_sleeps.push(d);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("HTTP 429"));
+        assert_eq!(
+            storm_sleeps,
+            vec![Duration::from_secs(10), Duration::from_secs(10)]
+        );
+    }
+
+    #[test]
+    fn partial_reply_uses_adaptive_poll_delay_until_ready() {
+        let mut client = YandexVotClient::new(
+            "https://api.example.invalid",
+            b"fixture-client-key".to_vec(),
+            "26.11.1.1124",
+            MockTransport {
+                responses: VecDeque::from([
+                    TransportResponse {
+                        status: 200,
+                        body: vec![
+                            0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
+                        ],
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response_with_remaining(
+                            5,
+                            "tid-p",
+                            Some("https://example.invalid/part.mp3"),
+                            90,
+                        ),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response(1, "tid-p", Some("https://example.invalid/final.mp3")),
+                        retry_after: None,
+                    },
+                ]),
+                requests: Vec::new(),
+            },
+        )
+        .unwrap();
+        let request = TranslationRequest {
+            video_id: "part-vid".into(),
+            video_url: "https://www.youtube.com/watch?v=part-vid".into(),
+            duration_secs: 300,
+            source_language: Some("en".into()),
+            target_language: "ru".into(),
+            use_lively_voice: false,
+            video_title: "Partial fixture".into(),
+        };
+        let mut sleeps = Vec::new();
+        let done = translate_video_with_audio_with_sleeper(
+            &mut client,
+            &request,
+            &AtomicBool::new(false),
+            5,
+            |_, d| {
+                sleeps.push(d);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(done.audio_url, "https://example.invalid/final.mp3");
+        assert_eq!(sleeps, vec![Duration::from_secs(15)]);
+    }
 
 }

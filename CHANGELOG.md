@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-27 — Native VOT adaptive polling and in-memory cache
+
+- Reduced default Yandex VOT polling interval from 30s to 10s with 1–15s adaptive clamping, HTTP `Retry-After` support (clamped to 1–60s), and bounded transient `429`/`503` retries (max 2 consecutive).
+- Added 30-minute in-memory translation cache (`src/vot/cache.rs`, max 128 entries) keyed by video ID, normalized source/target language, and voice mode, with URL expiry/accessibility validation, Live→Standard standard-key storage, live-cache clearing on OAuth logout, mpv load-failure invalidation, and per-key singleflight deduplication.
+- Documented Objective 3 audit (active YouTube audio stream reuse blockers and `yt-dlp` latency/size measurements on `L3YkPyaQCKc`) in `docs/vot/INTEGRATION_NOTES.md`; retained `YtDlpAudioStream`.
+
 ## 2026-12-25 — Upstream v1.2.0 integration
 
 - Merged upstream release `v1.2.0` (`293562d6122cd546f651748ca5001fde9b291d4e`) into `integration/upstream-1.0.7` (previous head `0203676bd2a0acb75ca6cf468fd3eb90240900e5`).

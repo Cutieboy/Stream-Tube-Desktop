@@ -157,6 +157,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_retry_after_header_accepts_integer_seconds_only() {
+        use super::parse_retry_after_header;
+        use std::time::Duration;
+        assert_eq!(parse_retry_after_header("12"), Some(Duration::from_secs(12)));
+        assert_eq!(parse_retry_after_header(" 0 "), Some(Duration::from_secs(0)));
+        assert_eq!(parse_retry_after_header(""), None);
+        assert_eq!(parse_retry_after_header("   "), None);
+        assert_eq!(parse_retry_after_header("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+        assert_eq!(parse_retry_after_header("-5"), None);
+    }
+
+    #[test]
     #[ignore = "streams a local response for over 30 seconds"]
     fn slow_download_can_keep_making_progress() {
         use std::io::{BufRead, BufReader, Write};
@@ -341,6 +353,24 @@ pub fn request_bytes(
     body: &[u8],
     headers: &[(String, String)],
 ) -> Result<(u16, Vec<u8>)> {
+    let (status, bytes, _) = request_bytes_with_retry_after(method, url, body, headers)?;
+    Ok((status, bytes))
+}
+
+#[cfg(any(test, feature = "native-vot"))]
+pub(crate) fn parse_retry_after_header(value: &str) -> Option<Duration> {
+    let secs = value.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs))
+}
+
+/// Sends a binary request and also returns a parsed integer `Retry-After` delay when present.
+#[cfg(any(test, feature = "native-vot"))]
+pub fn request_bytes_with_retry_after(
+    method: &str,
+    url: &str,
+    body: &[u8],
+    headers: &[(String, String)],
+) -> Result<(u16, Vec<u8>, Option<Duration>)> {
     let mut request = match method {
         "POST" => agent().post(url),
         "PUT" => agent().put(url),
@@ -361,6 +391,11 @@ pub fn request_bytes(
         .send(body.to_vec())
         .with_context(|| format!("{method} binary request failed"))?;
     let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_retry_after_header);
     let mut bytes = Vec::new();
     response
         .body_mut()
@@ -368,7 +403,47 @@ pub fn request_bytes(
         .limit(4 * 1024 * 1024)
         .reader()
         .read_to_end(&mut bytes)?;
-    Ok((status, bytes))
+    Ok((status, bytes, retry_after))
+}
+
+/// Lightweight accessibility probe for cached translated-audio URLs.
+/// Uses HEAD first, falling back to a 1-byte Range GET when HEAD is unsupported.
+/// Never logs the URL.
+#[cfg(any(test, feature = "native-vot"))]
+pub fn probe_audio_url_accessible(url: &str) -> bool {
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+    let head = agent()
+        .head(url)
+        .config()
+        .timeout_global(Some(PROBE_TIMEOUT))
+        .timeout_resolve(Some(PROBE_TIMEOUT))
+        .timeout_connect(Some(PROBE_TIMEOUT))
+        .timeout_recv_response(Some(PROBE_TIMEOUT))
+        .build()
+        .call();
+    match head {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            if status == 200 || status == 206 {
+                return true;
+            }
+            if status != 405 && status != 501 {
+                return false;
+            }
+        }
+        Err(_) => return false,
+    }
+    let get = agent()
+        .get(url)
+        .header("Range", "bytes=0-0")
+        .config()
+        .timeout_global(Some(PROBE_TIMEOUT))
+        .timeout_resolve(Some(PROBE_TIMEOUT))
+        .timeout_connect(Some(PROBE_TIMEOUT))
+        .timeout_recv_response(Some(PROBE_TIMEOUT))
+        .build()
+        .call();
+    get.is_ok_and(|resp| matches!(resp.status().as_u16(), 200 | 206))
 }
 
 /// Streaming download to a writer with progress callback (downloaded, total).

@@ -300,6 +300,7 @@ pub fn load_valid_token() -> Option<String> {
 
 pub fn clear_token() {
     let _ = std::fs::remove_file(token_path());
+    super::invalidate_live_voice_cache();
 }
 
 #[cfg(test)]

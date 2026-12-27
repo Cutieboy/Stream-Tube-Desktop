@@ -2131,6 +2131,7 @@ impl Player {
                     &target_language,
                     Duration::from_secs(20),
                 ).map_err(|error| {
+                    crate::vot::invalidate_cached_translation(&request);
                     let detail = error.to_string();
                     let category = if detail.contains("timed out waiting for the initial mpv track-list") {
                         "initial_track_list_timeout"

@@ -1,5 +1,14 @@
 # Current Status — Stream Tube Native VOT
 
+## Native VOT Optimization — 2026-12-27
+
+- **Branch / baseline:** `integration/upstream-1.0.7` (PR #1 Draft), based on `04d156ad9244705f9b8e88ead19e34b5fc2b4f56`.
+- **Implemented (Objectives 1 & 2):**
+  - Adaptive polling in `src/vot/provider.rs` + `Retry-After` parsing in `src/api/http.rs`: 10s default (was 30s), 1–15s adaptive clamp from `remaining_time`, respects server `Retry-After` (1–60s), max 2 consecutive transient HTTP `429`/`503` retries.
+  - 30-min in-memory translation cache + per-key singleflight deduplication in `src/vot/cache.rs`, wired via `src/vot.rs`, with live-cache eviction in `src/vot/oauth.rs` and mpv load-failure invalidation in `src/player/controller.rs`.
+- **Investigated (Objective 3):** Active YouTube audio stream reuse blocked by `hls_only = true` (`info.audio.clear()`) on default `visionos`/`ios` path, `android_vr` ~1 MB cutoff, `tv` warmup delay, `libmpv` opacity, and 2.20× audio size penalty (`L3YkPyaQCKc`: `249-20` = 1,905,392 B vs `251-20` = 4,187,408 B; `yt-dlp` cold start 1,531 ms, format resolve 8,077 ms). Retained `YtDlpAudioStream`. See `docs/vot/INTEGRATION_NOTES.md`.
+- **Remaining:** Real-account Yandex OAuth / Live Voices E2E verification (`L3YkPyaQCKc`).
+
 ## Upstream v1.2.0 Integration — 2026-12-25
 
 - **Canonical GitHub branch:** `Cutieboy/Stream-Tube-Desktop` (`integration/upstream-1.0.7`, PR #1 Draft).

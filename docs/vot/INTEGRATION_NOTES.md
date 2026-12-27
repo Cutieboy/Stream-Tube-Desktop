@@ -1,5 +1,38 @@
 # Native VOT Integration — implementation notes
 
+## 2026-12-27 — Adaptive polling, 30-min in-memory cache, and audio-stream reuse audit
+
+Compared our Native VOT implementation against `sashade8-ship-it/dual-vot-patches`:
+
+### Implemented (Objectives 1 & 2)
+- **Adaptive polling (`src/vot/provider.rs`, `src/api/http.rs`):**
+  - Default polling interval reduced from 30s to **10s** (`DEFAULT_POLL_INTERVAL`).
+  - Adaptive interval clamped to **1–15s** (`MIN_POLL_INTERVAL`..=`MAX_POLL_INTERVAL`) from Yandex `remaining_time`, matching `YandexVotTiming.java`.
+  - Respects HTTP `Retry-After` integer seconds (clamped to 1–60s via `MAX_SERVER_RETRY_AFTER`) on waiting/partial responses and transient HTTP `429`/`503`.
+  - Caps consecutive transient `429`/`503` retries at 2 (`MAX_CONSECUTIVE_TRANSIENT_RETRIES`) to avoid retry storms; resets counter on any HTTP 200 response.
+  - Preserves immediate post-upload polling after `AUDIO_REQUESTED`, Live→Standard fallback, status-7 OAuth clearing, and Live-only `Authorization` header isolation.
+- **In-memory translation cache & singleflight deduplication (`src/vot/cache.rs`, `src/vot.rs`, `src/vot/oauth.rs`, `src/player/controller.rs`):**
+  - 30-minute TTL (`CACHE_TTL = 1800s`), bounded at 128 entries (evicting expired entries first, then oldest `created_at`).
+  - Key: `(video_id [case-sensitive], normalized source_language, lowercased target_language, use_lively_voice)`.
+  - Never stores OAuth tokens, signing keys, cookies, or headers; never caches failed, cancelled, non-HTTPS, or expired results.
+  - Validates embedded query expiry (`exp`, `expires`, `e`, `X-Amz-Date` + `X-Amz-Expires`) with 30s skew and performs a lightweight `HEAD` (with `Range: bytes=0-0` fallback on 405/501) liveness probe outside the cache lock before returning a cached hit.
+  - Per-key singleflight deduplication prevents duplicate concurrent jobs; leader cancellation allows active followers to take over, while follower cancellation exits immediately without cancelling the leader.
+  - Live→Standard fallback entries are stored only under `use_lively_voice = false`.
+  - `oauth::clear_token()` evicts live-voice cache entries; `mpv_worker.add_external_audio_track_and_wait(...)` failure invalidates the video's cache entries.
+
+### Investigated, NOT changed (Objective 3 — Active YouTube audio stream reuse)
+- **Architectural blockers vs. Morphe (`YandexVotAudioDownloader.java` + `YandexVotPlayerMediaTransport.java`):**
+  1. Default playback backend (`stream_backend = "auto"` → `visionos` / `ios` in `src/api/streams.rs:156-166, 305-428`) sets `hls_only = true` and calls `info.audio.clear()` (line 411), leaving `StreamInfo.audio` with empty URLs (`mime = "audio/hls"`). No direct byte-addressable audio URL exists on the default path.
+  2. Adaptive fallbacks (`android_vr` anonymous URLs cut off after ~1 MB without PO token, `src/api/streams.rs:16-18`; `tv` URLs reject requests for the first few seconds, lines 138-140) are unsafe for direct byte-range reuse without player-level transport hooks.
+  3. `libmpv` consumes streams internally via `libavformat` and exposes no reusable compressed audio byte stream.
+  4. Active player `pick_formats()` (`src/api/streams.rs:1527`) prefers highest bitrate (`max_by_key`), while VOT uploads lowest bitrate original audio (`-S "lang,+size,+br"`).
+- **Measured overhead on authorized video `L3YkPyaQCKc` (314s, `yt-dlp 2026.12.12`):**
+  - `yt-dlp --version` cold start: `1,531 ms`.
+  - `yt-dlp --simulate` format resolution: `8,077 ms`.
+  - VOT smallest audio (`249-20`, Opus 48.6 kbps): `1,905,392` bytes (1 VOT chunk).
+  - Player best audio (`251-20`, Opus 106.8 kbps): `4,187,408` bytes (**2.20× larger**).
+- **Decision:** Retain `YtDlpAudioStream` for `AUDIO_REQUESTED` rather than adding fragile stream interception or uploading 2.20× larger audio.
+
 ## Актуальный checkpoint — 2026-11-29 (upstream 1.0.2 + Native VOT mixer)
 
 - Текущая интеграционная рабочая копия: `D:\Develop\Stream-Tube-Desktop-integration`, ветка `integration/upstream-1.0.2`. Основа — опубликованная ветка форка `feature/native-vot` на `2724297f0b362a5a0796dfea9d40a2a3d2136f72`; upstream `main` — `59fad98695499f17f79081d7250c6b6a15431f63`.
