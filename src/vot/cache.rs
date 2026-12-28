@@ -100,6 +100,7 @@ impl InFlight {
 struct CacheState {
     entries: HashMap<TranslationCacheKey, CachedTranslation>,
     in_flight: HashMap<TranslationCacheKey, Arc<InFlight>>,
+    live_epoch: u64,
 }
 
 struct InFlightGuard<'a> {
@@ -162,6 +163,20 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
 /// Parses an ISO 8601 basic UTC timestamp (`YYYYMMDDTHHMMSSZ`) used by `X-Amz-Date`.
 fn parse_amz_date_unix_secs(value: &str) -> Option<u64> {
     let b = value.trim().as_bytes();
@@ -177,12 +192,8 @@ fn parse_amz_date_unix_secs(value: &str) -> Option<u64> {
     let hour = digits(9..11)?;
     let minute = digits(11..13)?;
     let second = digits(13..15)?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
+    let max_day = days_in_month(year, month);
+    if max_day == 0 || day == 0 || day > max_day || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
     // Howard Hinnant's civil-from/to-days algorithm (UTC, Gregorian calendar).
@@ -277,7 +288,7 @@ impl TranslationCache {
             cancel,
             Instant::now,
             now_unix_secs,
-            crate::api::http::probe_audio_url_accessible,
+            |url| crate::api::http::probe_audio_url_accessible_cancellable(url, cancel),
             fetch,
         )
     }
@@ -327,7 +338,11 @@ impl TranslationCache {
 
             if let Some(audio) = candidate {
                 // Validate cached audio liveness outside the cache lock.
-                if validate_url(&audio.audio_url) {
+                let ok = validate_url(&audio.audio_url);
+                if cancel.load(Ordering::SeqCst) {
+                    bail!("cancelled");
+                }
+                if ok {
                     return Ok(audio);
                 }
                 let mut state = self
@@ -344,7 +359,8 @@ impl TranslationCache {
             }
 
             enum Role {
-                Leader(Arc<InFlight>),
+                Probe(TranslationAudio),
+                Leader(Arc<InFlight>, u64),
                 Follower(Arc<InFlight>),
             }
 
@@ -357,21 +373,50 @@ impl TranslationCache {
                 state.entries.retain(|_, entry| entry.expires_at > now);
                 if let Some(entry) = state.entries.get(&key) {
                     if validate_cached_audio_url(&entry.audio.audio_url, now_unix_fn()).is_some() {
-                        // Another leader finished while we were probing/re-acquiring the lock.
-                        return Ok(entry.audio.clone());
+                        // Another leader finished while we were probing/re-acquiring the lock;
+                        // still run liveness validation outside the lock before returning it.
+                        Role::Probe(entry.audio.clone())
+                    } else {
+                        state.entries.remove(&key);
+                        if let Some(existing) = state.in_flight.get(&key) {
+                            Role::Follower(existing.clone())
+                        } else {
+                            let flight = Arc::new(InFlight::new());
+                            state.in_flight.insert(key.clone(), flight.clone());
+                            Role::Leader(flight, state.live_epoch)
+                        }
                     }
-                    state.entries.remove(&key);
-                }
-                if let Some(existing) = state.in_flight.get(&key) {
+                } else if let Some(existing) = state.in_flight.get(&key) {
                     Role::Follower(existing.clone())
                 } else {
                     let flight = Arc::new(InFlight::new());
                     state.in_flight.insert(key.clone(), flight.clone());
-                    Role::Leader(flight)
+                    Role::Leader(flight, state.live_epoch)
                 }
             };
 
             match role {
+                Role::Probe(audio) => {
+                    let ok = validate_url(&audio.audio_url);
+                    if cancel.load(Ordering::SeqCst) {
+                        bail!("cancelled");
+                    }
+                    if ok {
+                        return Ok(audio);
+                    }
+                    let mut state = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if state
+                        .entries
+                        .get(&key)
+                        .is_some_and(|e| e.audio.audio_url == audio.audio_url)
+                    {
+                        state.entries.remove(&key);
+                    }
+                    continue;
+                }
                 Role::Follower(flight) => {
                     let mut guard = flight
                         .state
@@ -401,7 +446,7 @@ impl TranslationCache {
                         }
                     }
                 }
-                Role::Leader(flight) => {
+                Role::Leader(flight, start_live_epoch) => {
                     let guard = InFlightGuard {
                         cache: self,
                         key: key.clone(),
@@ -418,41 +463,51 @@ impl TranslationCache {
                         Ok(audio) => {
                             let now = now_fn();
                             let now_unix = now_unix_fn();
-                            if let Some(url_remaining) =
-                                validate_cached_audio_url(&audio.audio_url, now_unix)
+                            let mut invalidated_live = false;
                             {
-                                let effective_ttl =
-                                    url_remaining.map_or(CACHE_TTL, |rem| rem.min(CACHE_TTL));
-                                if let Some(expires_at) = now.checked_add(effective_ttl) {
-                                    let store_key = key.with_voice_mode(audio.used_lively_voice);
-                                    let mut state = self
-                                        .state
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                    state.entries.retain(|_, entry| entry.expires_at > now);
-                                    while state.entries.len() >= MAX_CACHE_ENTRIES
-                                        && !state.entries.contains_key(&store_key)
-                                    {
-                                        let oldest_key = state
-                                            .entries
-                                            .iter()
-                                            .min_by_key(|(_, entry)| entry.created_at)
-                                            .map(|(k, _)| k.clone());
-                                        if let Some(oldest_key) = oldest_key {
-                                            state.entries.remove(&oldest_key);
-                                        } else {
-                                            break;
+                                let mut state = self
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if audio.used_lively_voice && state.live_epoch != start_live_epoch {
+                                    invalidated_live = true;
+                                } else if let Some(url_remaining) =
+                                    validate_cached_audio_url(&audio.audio_url, now_unix)
+                                {
+                                    let effective_ttl =
+                                        url_remaining.map_or(CACHE_TTL, |rem| rem.min(CACHE_TTL));
+                                    if let Some(expires_at) = now.checked_add(effective_ttl) {
+                                        let store_key =
+                                            key.with_voice_mode(audio.used_lively_voice);
+                                        state.entries.retain(|_, entry| entry.expires_at > now);
+                                        while state.entries.len() >= MAX_CACHE_ENTRIES
+                                            && !state.entries.contains_key(&store_key)
+                                        {
+                                            let oldest_key = state
+                                                .entries
+                                                .iter()
+                                                .min_by_key(|(_, entry)| entry.created_at)
+                                                .map(|(k, _)| k.clone());
+                                            if let Some(oldest_key) = oldest_key {
+                                                state.entries.remove(&oldest_key);
+                                            } else {
+                                                break;
+                                            }
                                         }
+                                        state.entries.insert(
+                                            store_key,
+                                            CachedTranslation {
+                                                audio: audio.clone(),
+                                                created_at: now,
+                                                expires_at,
+                                            },
+                                        );
                                     }
-                                    state.entries.insert(
-                                        store_key,
-                                        CachedTranslation {
-                                            audio: audio.clone(),
-                                            created_at: now,
-                                            expires_at,
-                                        },
-                                    );
                                 }
+                            }
+                            if invalidated_live {
+                                guard.finish(Err("cancelled".into()));
+                                bail!("cancelled");
                             }
                             guard.finish(Ok(audio.clone()));
                             return Ok(audio);
@@ -483,6 +538,7 @@ impl TranslationCache {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.live_epoch = state.live_epoch.wrapping_add(1);
         state.entries.retain(|key, _| !key.use_lively_voice);
     }
 
@@ -1053,5 +1109,117 @@ mod tests {
 
         cache.invalidate(&std_req);
         assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn parse_amz_date_validates_gregorian_calendar_and_leap_years() {
+        // Valid leap day and normal dates.
+        assert!(parse_amz_date_unix_secs("20240229T000000Z").is_some());
+        assert!(parse_amz_date_unix_secs("20000229T123456Z").is_some());
+        assert!(parse_amz_date_unix_secs("20260228T235959Z").is_some());
+        assert!(parse_amz_date_unix_secs("20260430T000000Z").is_some());
+
+        // Invalid calendar dates.
+        assert!(parse_amz_date_unix_secs("20260231T000000Z").is_none());
+        assert!(parse_amz_date_unix_secs("20250229T000000Z").is_none());
+        assert!(parse_amz_date_unix_secs("21000229T000000Z").is_none());
+        assert!(parse_amz_date_unix_secs("20260431T000000Z").is_none());
+        assert!(parse_amz_date_unix_secs("20260015T000000Z").is_none());
+        assert!(parse_amz_date_unix_secs("20261301T000000Z").is_none());
+        assert!(parse_amz_date_unix_secs("20260100T000000Z").is_none());
+    }
+
+    #[test]
+    fn invalidate_live_voices_during_inflight_prevents_stale_cache_and_follower_result() {
+        let cache = Arc::new(TranslationCache::new());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+
+        let c1 = cache.clone();
+        let rel = release_rx.clone();
+        let t1 = thread::spawn(move || {
+            c1.get_or_translate_with(
+                &req("vid-epoch", Some("en"), "ru", true),
+                &AtomicBool::new(false),
+                Instant::now,
+                || 1_800_000_000,
+                |_| true,
+                |_, _| {
+                    entered_tx.send(()).unwrap();
+                    rel.lock().unwrap().recv().unwrap();
+                    Ok(audio("https://example.invalid/stale-live.mp3", true))
+                },
+            )
+        });
+
+        entered_rx.recv().unwrap();
+        let c2 = cache.clone();
+        let t2 = thread::spawn(move || {
+            c2.get_or_translate_with(
+                &req("vid-epoch", Some("en"), "ru", true),
+                &AtomicBool::new(false),
+                Instant::now,
+                || 1_800_000_000,
+                |_| true,
+                |_, _| Ok(audio("https://example.invalid/fresh-live.mp3", true)),
+            )
+        });
+
+        thread::sleep(Duration::from_millis(30));
+        cache.invalidate_live_voices();
+        release_tx.send(()).unwrap();
+
+        // Stale leader must not return or cache the invalidated live result.
+        assert_eq!(t1.join().unwrap().unwrap_err().to_string(), "cancelled");
+        // Follower retries after invalidation and gets the fresh live result.
+        let r2 = t2.join().unwrap().unwrap();
+        assert_eq!(r2.audio_url, "https://example.invalid/fresh-live.mp3");
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn cancellation_during_cache_hit_probe_exits_promptly_and_preserves_entry() {
+        let cache = TranslationCache::new();
+        let request = req("vid-probe-cancel", Some("en"), "ru", false);
+
+        cache
+            .get_or_translate_with(
+                &request,
+                &AtomicBool::new(false),
+                Instant::now,
+                || 1_800_000_000,
+                |_| true,
+                |_, _| Ok(audio("https://example.invalid/cached.mp3", false)),
+            )
+            .unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let res = cache.get_or_translate_with(
+            &request,
+            &cancel,
+            Instant::now,
+            || 1_800_000_000,
+            |_| {
+                cancel.store(true, Ordering::SeqCst);
+                false
+            },
+            |_, _| panic!("must not refetch after cancellation"),
+        );
+        assert_eq!(res.unwrap_err().to_string(), "cancelled");
+        assert_eq!(cache.len(), 1);
+
+        // Subsequent non-cancelled request still succeeds.
+        let ok = cache
+            .get_or_translate_with(
+                &request,
+                &AtomicBool::new(false),
+                Instant::now,
+                || 1_800_000_000,
+                |_| true,
+                |_, _| panic!("should hit preserved cache entry"),
+            )
+            .unwrap();
+        assert_eq!(ok.audio_url, "https://example.invalid/cached.mp3");
     }
 }

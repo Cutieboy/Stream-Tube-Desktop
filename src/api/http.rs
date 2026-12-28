@@ -169,6 +169,47 @@ mod tests {
     }
 
     #[test]
+    fn probe_audio_url_http_status_matrix() {
+        use super::probe_audio_url_with;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let run = |head: Option<u16>, get: Option<u16>, cancel: bool| -> (bool, usize) {
+            let flag = AtomicBool::new(cancel);
+            let get_calls = AtomicUsize::new(0);
+            let ok = probe_audio_url_with(
+                &flag,
+                || head,
+                || {
+                    get_calls.fetch_add(1, Ordering::SeqCst);
+                    get
+                },
+            );
+            (ok, get_calls.load(Ordering::SeqCst))
+        };
+
+        // Direct HEAD success does not invoke GET fallback.
+        assert_eq!(run(Some(200), None, false), (true, 0));
+        assert_eq!(run(Some(206), None, false), (true, 0));
+
+        // HEAD 403/405/501 falls back to GET Range: bytes=0-0.
+        assert_eq!(run(Some(403), Some(206), false), (true, 1));
+        assert_eq!(run(Some(403), Some(200), false), (true, 1));
+        assert_eq!(run(Some(403), Some(403), false), (false, 1));
+        assert_eq!(run(Some(405), Some(206), false), (true, 1));
+        assert_eq!(run(Some(501), Some(206), false), (true, 1));
+        assert_eq!(run(Some(405), Some(404), false), (false, 1));
+
+        // Other HEAD failures fail closed without GET fallback.
+        assert_eq!(run(Some(404), Some(200), false), (false, 0));
+        assert_eq!(run(Some(410), Some(200), false), (false, 0));
+        assert_eq!(run(Some(500), Some(200), false), (false, 0));
+        assert_eq!(run(None, Some(200), false), (false, 0));
+
+        // Pre-cancelled probe skips network calls.
+        assert_eq!(run(Some(200), Some(200), true), (false, 0));
+    }
+
+    #[test]
     #[ignore = "streams a local response for over 30 seconds"]
     fn slow_download_can_keep_making_progress() {
         use std::io::{BufRead, BufReader, Write};
@@ -407,43 +448,69 @@ pub fn request_bytes_with_retry_after(
 }
 
 /// Lightweight accessibility probe for cached translated-audio URLs.
-/// Uses HEAD first, falling back to a 1-byte Range GET when HEAD is unsupported.
-/// Never logs the URL.
+/// Uses HEAD first, falling back to a 1-byte Range GET when HEAD returns 403, 405, or 501.
+/// Never reads the full audio body and never logs the URL.
 #[cfg(any(test, feature = "native-vot"))]
 pub fn probe_audio_url_accessible(url: &str) -> bool {
-    const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-    let head = agent()
-        .head(url)
-        .config()
-        .timeout_global(Some(PROBE_TIMEOUT))
-        .timeout_resolve(Some(PROBE_TIMEOUT))
-        .timeout_connect(Some(PROBE_TIMEOUT))
-        .timeout_recv_response(Some(PROBE_TIMEOUT))
-        .build()
-        .call();
-    match head {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            if status == 200 || status == 206 {
-                return true;
-            }
-            if status != 405 && status != 501 {
-                return false;
-            }
-        }
-        Err(_) => return false,
+    probe_audio_url_accessible_cancellable(url, &std::sync::atomic::AtomicBool::new(false))
+}
+
+#[cfg(any(test, feature = "native-vot"))]
+pub(crate) fn probe_audio_url_accessible_cancellable(
+    url: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> bool {
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+    probe_audio_url_with(
+        cancel,
+        || {
+            agent()
+                .head(url)
+                .config()
+                .timeout_global(Some(PROBE_TIMEOUT))
+                .timeout_resolve(Some(PROBE_TIMEOUT))
+                .timeout_connect(Some(PROBE_TIMEOUT))
+                .timeout_recv_response(Some(PROBE_TIMEOUT))
+                .build()
+                .call()
+                .ok()
+                .map(|resp| resp.status().as_u16())
+        },
+        || {
+            agent()
+                .get(url)
+                .header("Range", "bytes=0-0")
+                .config()
+                .timeout_global(Some(PROBE_TIMEOUT))
+                .timeout_resolve(Some(PROBE_TIMEOUT))
+                .timeout_connect(Some(PROBE_TIMEOUT))
+                .timeout_recv_response(Some(PROBE_TIMEOUT))
+                .build()
+                .call()
+                .ok()
+                .map(|resp| resp.status().as_u16())
+        },
+    )
+}
+
+#[cfg(any(test, feature = "native-vot"))]
+fn probe_audio_url_with(
+    cancel: &std::sync::atomic::AtomicBool,
+    head: impl FnOnce() -> Option<u16>,
+    get_range: impl FnOnce() -> Option<u16>,
+) -> bool {
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
     }
-    let get = agent()
-        .get(url)
-        .header("Range", "bytes=0-0")
-        .config()
-        .timeout_global(Some(PROBE_TIMEOUT))
-        .timeout_resolve(Some(PROBE_TIMEOUT))
-        .timeout_connect(Some(PROBE_TIMEOUT))
-        .timeout_recv_response(Some(PROBE_TIMEOUT))
-        .build()
-        .call();
-    get.is_ok_and(|resp| matches!(resp.status().as_u16(), 200 | 206))
+    match head() {
+        Some(200 | 206) => return true,
+        Some(403 | 405 | 501) => {}
+        _ => return false,
+    }
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    matches!(get_range(), Some(200 | 206))
 }
 
 /// Streaming download to a writer with progress callback (downloaded, total).
