@@ -207,6 +207,22 @@ mod tests {
 
         // Pre-cancelled probe skips network calls.
         assert_eq!(run(Some(200), Some(200), true), (false, 0));
+
+        // Cancelled between HEAD 403 and GET Range fallback skips GET.
+        let flag = AtomicBool::new(false);
+        let get_calls = AtomicUsize::new(0);
+        let ok = probe_audio_url_with(
+            &flag,
+            || {
+                flag.store(true, Ordering::SeqCst);
+                Some(403)
+            },
+            || {
+                get_calls.fetch_add(1, Ordering::SeqCst);
+                Some(206)
+            },
+        );
+        assert_eq!((ok, get_calls.load(Ordering::SeqCst)), (false, 0));
     }
 
     #[test]

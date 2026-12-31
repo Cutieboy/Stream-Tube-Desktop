@@ -326,7 +326,7 @@ impl TranslationCache {
 
                 if let Some(entry) = state.entries.get(&key) {
                     if validate_cached_audio_url(&entry.audio.audio_url, now_unix_fn()).is_some() {
-                        Some(entry.audio.clone())
+                        Some((entry.audio.clone(), state.live_epoch))
                     } else {
                         state.entries.remove(&key);
                         None
@@ -336,13 +336,23 @@ impl TranslationCache {
                 }
             };
 
-            if let Some(audio) = candidate {
+            if let Some((audio, probe_live_epoch)) = candidate {
                 // Validate cached audio liveness outside the cache lock.
                 let ok = validate_url(&audio.audio_url);
                 if cancel.load(Ordering::SeqCst) {
                     bail!("cancelled");
                 }
                 if ok {
+                    if audio.used_lively_voice {
+                        let state = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if state.live_epoch != probe_live_epoch {
+                            drop(state);
+                            continue;
+                        }
+                    }
                     return Ok(audio);
                 }
                 let mut state = self
@@ -359,7 +369,7 @@ impl TranslationCache {
             }
 
             enum Role {
-                Probe(TranslationAudio),
+                Probe(TranslationAudio, u64),
                 Leader(Arc<InFlight>, u64),
                 Follower(Arc<InFlight>),
             }
@@ -375,7 +385,7 @@ impl TranslationCache {
                     if validate_cached_audio_url(&entry.audio.audio_url, now_unix_fn()).is_some() {
                         // Another leader finished while we were probing/re-acquiring the lock;
                         // still run liveness validation outside the lock before returning it.
-                        Role::Probe(entry.audio.clone())
+                        Role::Probe(entry.audio.clone(), state.live_epoch)
                     } else {
                         state.entries.remove(&key);
                         if let Some(existing) = state.in_flight.get(&key) {
@@ -396,12 +406,22 @@ impl TranslationCache {
             };
 
             match role {
-                Role::Probe(audio) => {
+                Role::Probe(audio, probe_live_epoch) => {
                     let ok = validate_url(&audio.audio_url);
                     if cancel.load(Ordering::SeqCst) {
                         bail!("cancelled");
                     }
                     if ok {
+                        if audio.used_lively_voice {
+                            let state = self
+                                .state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if state.live_epoch != probe_live_epoch {
+                                drop(state);
+                                continue;
+                            }
+                        }
                         return Ok(audio);
                     }
                     let mut state = self
@@ -447,7 +467,7 @@ impl TranslationCache {
                     }
                 }
                 Role::Leader(flight, start_live_epoch) => {
-                    let guard = InFlightGuard {
+                    let mut guard = InFlightGuard {
                         cache: self,
                         key: key.clone(),
                         in_flight: flight,
@@ -463,53 +483,63 @@ impl TranslationCache {
                         Ok(audio) => {
                             let now = now_fn();
                             let now_unix = now_unix_fn();
-                            let mut invalidated_live = false;
-                            {
-                                let mut state = self
-                                    .state
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                if audio.used_lively_voice && state.live_epoch != start_live_epoch {
-                                    invalidated_live = true;
-                                } else if let Some(url_remaining) =
+                            // Lock order is strictly CacheState -> InFlight::state.
+                            // Checking live_epoch, inserting into entries, removing from in_flight,
+                            // and publishing the InFlight outcome all happen under CacheState so
+                            // invalidate_live_voices() cannot interleave between validation and
+                            // follower publication.
+                            let mut state = self
+                                .state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let invalidated_live =
+                                audio.used_lively_voice && state.live_epoch != start_live_epoch;
+                            if !invalidated_live
+                                && let Some(url_remaining) =
                                     validate_cached_audio_url(&audio.audio_url, now_unix)
-                                {
-                                    let effective_ttl =
-                                        url_remaining.map_or(CACHE_TTL, |rem| rem.min(CACHE_TTL));
-                                    if let Some(expires_at) = now.checked_add(effective_ttl) {
-                                        let store_key =
-                                            key.with_voice_mode(audio.used_lively_voice);
-                                        state.entries.retain(|_, entry| entry.expires_at > now);
-                                        while state.entries.len() >= MAX_CACHE_ENTRIES
-                                            && !state.entries.contains_key(&store_key)
-                                        {
-                                            let oldest_key = state
-                                                .entries
-                                                .iter()
-                                                .min_by_key(|(_, entry)| entry.created_at)
-                                                .map(|(k, _)| k.clone());
-                                            if let Some(oldest_key) = oldest_key {
-                                                state.entries.remove(&oldest_key);
-                                            } else {
-                                                break;
-                                            }
+                            {
+                                let effective_ttl =
+                                    url_remaining.map_or(CACHE_TTL, |rem| rem.min(CACHE_TTL));
+                                if let Some(expires_at) = now.checked_add(effective_ttl) {
+                                    let store_key = key.with_voice_mode(audio.used_lively_voice);
+                                    state.entries.retain(|_, entry| entry.expires_at > now);
+                                    while state.entries.len() >= MAX_CACHE_ENTRIES
+                                        && !state.entries.contains_key(&store_key)
+                                    {
+                                        let oldest_key = state
+                                            .entries
+                                            .iter()
+                                            .min_by_key(|(_, entry)| entry.created_at)
+                                            .map(|(k, _)| k.clone());
+                                        if let Some(oldest_key) = oldest_key {
+                                            state.entries.remove(&oldest_key);
+                                        } else {
+                                            break;
                                         }
-                                        state.entries.insert(
-                                            store_key,
-                                            CachedTranslation {
-                                                audio: audio.clone(),
-                                                created_at: now,
-                                                expires_at,
-                                            },
-                                        );
                                     }
+                                    state.entries.insert(
+                                        store_key,
+                                        CachedTranslation {
+                                            audio: audio.clone(),
+                                            created_at: now,
+                                            expires_at,
+                                        },
+                                    );
                                 }
                             }
+                            if let Some(current) = state.in_flight.get(&guard.key)
+                                && Arc::ptr_eq(current, &guard.in_flight)
+                            {
+                                state.in_flight.remove(&guard.key);
+                            }
+                            guard.finished = true;
                             if invalidated_live {
-                                guard.finish(Err("cancelled".into()));
+                                guard.in_flight.finish(Err("cancelled".into()));
+                                drop(state);
                                 bail!("cancelled");
                             }
-                            guard.finish(Ok(audio.clone()));
+                            guard.in_flight.finish(Ok(audio.clone()));
+                            drop(state);
                             return Ok(audio);
                         }
                         Err(err) => {
@@ -1221,5 +1251,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ok.audio_url, "https://example.invalid/cached.mp3");
+    }
+
+    #[test]
+    fn live_invalidation_during_cache_hit_probe_refetches() {
+        let cache = TranslationCache::new();
+        let request = req("vid-probe-inv", Some("en"), "ru", true);
+
+        cache
+            .get_or_translate_with(
+                &request,
+                &AtomicBool::new(false),
+                Instant::now,
+                || 1_800_000_000,
+                |_| true,
+                |_, _| Ok(audio("https://example.invalid/old-live.mp3", true)),
+            )
+            .unwrap();
+
+        let probed = AtomicBool::new(false);
+        let res = cache
+            .get_or_translate_with(
+                &request,
+                &AtomicBool::new(false),
+                Instant::now,
+                || 1_800_000_000,
+                |url| {
+                    if url.ends_with("old-live.mp3") && !probed.swap(true, Ordering::SeqCst) {
+                        cache.invalidate_live_voices();
+                    }
+                    true
+                },
+                |_, _| Ok(audio("https://example.invalid/new-live.mp3", true)),
+            )
+            .unwrap();
+        assert_eq!(res.audio_url, "https://example.invalid/new-live.mp3");
     }
 }

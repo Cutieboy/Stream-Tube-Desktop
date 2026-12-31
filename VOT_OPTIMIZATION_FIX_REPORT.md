@@ -48,6 +48,11 @@
 - `cargo test --locked --features native-vot -- --test-threads=1`: **349 passed, 0 failed, 51 ignored** (19.99s)
 - `cargo build --release --locked --features native-vot`: **PASS** (2m 26s)
 
+## Follow-up: Atomic Live Invalidation & Explicit Probe Cancellation Bounds
+
+- **F-2 (`src/vot/cache.rs`):** Enforced strict lock order `CacheState -> InFlight::state`. On leader completion (`Ok(audio)`), epoch validation, cache insertion, `in_flight` removal, and `flight.finish(...)` publication all execute atomically under `CacheState`, so `invalidate_live_voices()` cannot slip between validation and follower publication. Also captured `live_epoch` before cache-hit URL probes and re-checked after the probe so a Live entry invalidated mid-probe is never returned. Added `live_invalidation_during_cache_hit_probe_refetches`.
+- **F-4 (`src/api/http.rs`, `src/vot/cache.rs`):** `ureq` v3 synchronous blocking calls do not expose an in-flight abort handle; therefore cancellation is checked before `HEAD`, between `HEAD` and `GET Range: bytes=0-0`, and immediately after `validate_url`. With `PROBE_TIMEOUT = 3s` per attempt, the strict worst-case probe delay when cancelled mid-request is **6s** (3s `HEAD` + 3s `GET Range`). Added deterministic test verifying cancellation between `HEAD 403` and `GET Range` skips `GET`.
+
 ## Remaining Risks
 - GitHub Actions remains disabled on `Cutieboy/Stream-Tube-Desktop` (HTTP 422 on previous dispatch).
 - Real-account Yandex OAuth / Live Voices E2E verification (`L3YkPyaQCKc`) remains unverified.
