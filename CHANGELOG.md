@@ -1,5 +1,11 @@
 # Changelog
 
+## 2027-01-01 — Milestone A: server-side `/video-translation/cache` preflight
+
+- Added protobuf request/response types and decoders for Yandex `/video-translation/cache` in `src/vot/proto.rs` matching `FOSWLY/vot.js` `yandex.proto`.
+- Added `CACHE_PATH`, `ServerCacheStatus`, and fail-soft `YandexVotClient::check_translation_cache()` in `src/vot/provider.rs` before `begin()`, keeping `default` and `cloning` independent and OAuth isolated to Live/Cloning requests.
+- Added 4 unit tests across `src/vot/proto.rs` and `src/vot/provider.rs` and updated 3 existing mock test queues; `cargo test --locked --features native-vot vot::` passed (61 passed; 0 failed; 5 ignored).
+
 ## 2027-01-01 — Upstream v1.2.5 integration and Windows deployment
 
 - Merged upstream stable release `v1.2.5` (`7659f82c0049508d3b0b163b58c862e2bb99acc2`) into `integration/upstream-1.0.7` (previous head `5f60862a29192bb4b64e541d65638c329dacb442`).

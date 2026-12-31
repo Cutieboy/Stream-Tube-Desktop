@@ -1,5 +1,13 @@
 # Current Status — Stream Tube Native VOT
 
+## Milestone A — Server-Side `/video-translation/cache` Preflight — 2027-01-01
+
+- **Implemented:** `/video-translation/cache` protobuf codec (`src/vot/proto.rs`) and fail-soft preflight (`src/vot/provider.rs`) after L1 local cache miss.
+- **Schema verified (`FOSWLY/vot.js` `yandex.proto`):** `VideoTranslationCacheRequest` (`url=1`, `duration=2`, `language=3`, `responseLanguage=4`), `VideoTranslationCacheResponse` (`default=1`, `cloning=2`), `VideoTranslationCacheItem` (`status=1` where `0=finished`, `2=waiting`, `3=error`, `remainingTime=2`, `message=3`, `unknown0=4`, `flags=5`).
+- **Behavior:** `default` and `cloning` are evaluated independently; OAuth header is attached only when `use_lively_voice` is `true`; errors/missing fields fall through to normal `/video-translation/translate`. Always follows up with `/video-translation/translate` for the actual URL/job ID.
+- **Tests:** `cargo test --locked --features native-vot vot::` (**61 passed; 0 failed; 5 ignored**).
+- **Scope:** Milestones B and C not started. Real-account OAuth / Live Voices E2E remains unverified.
+
 ## Upstream v1.2.5 Integration & Deployment — 2027-01-01
 
 - **Upstream integrated:** `v1.2.5` (`7659f82c0049508d3b0b163b58c862e2bb99acc2`) merged into `integration/upstream-1.0.7` (previous head `5f60862a29192bb4b64e541d65638c329dacb442`).

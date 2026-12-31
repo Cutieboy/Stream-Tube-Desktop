@@ -4,6 +4,14 @@
 
 > **After every source-code change, check the latest stable upstream release first, integrate it when newer, rebuild our fork with Native VOT, and deploy the fresh build over `D:\Programs\Stream Tube`.**
 
+## Milestone A — Server-Side `/video-translation/cache` Preflight — 2027-01-01
+
+- **Branch / PR:** `integration/upstream-1.0.7` (PR #1, open in Draft). Upstream `v1.2.5` verified still latest stable.
+- **Scope:** Milestone A only (no Milestones B or C, no `on_partial`, no partial MP3 playback, no `src/player/controller.rs` changes).
+- **Changes:** Added `CacheRequest`, `CacheItem`, `CacheResponse`, `decode_cache_item`, and `decode_cache_response` in `src/vot/proto.rs` (matching `FOSWLY/vot.js` `yandex.proto`: `VideoTranslationCacheRequest` fields 1–4, `VideoTranslationCacheResponse` `default = 1`, `cloning = 2`, `VideoTranslationCacheItem` `status = 1` where `0 = finished`, `2 = waiting`, `3 = error`). Added `CACHE_PATH`, `ServerCacheStatus`, and fail-soft `YandexVotClient::check_translation_cache()` in `src/vot/provider.rs`, isolating `Authorization: OAuth <token>` to `use_lively_voice == true`.
+- **Verification:** `cargo test --locked --features native-vot vot::` (**61 passed; 0 failed; 5 ignored**).
+- **Note:** `/video-translation/cache` returns no audio URL or translation ID; normal `/video-translation/translate` always follows. Real-account OAuth / Live Voices E2E remains unverified.
+
 ## Upstream v1.2.5 Integration & Deployment — 2027-01-01
 
 - **Branch / PR:** `integration/upstream-1.0.7` (PR #1, open in Draft).

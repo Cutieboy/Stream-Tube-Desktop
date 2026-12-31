@@ -27,6 +27,7 @@ const DEFAULT_CLIENT_KEY: &str = "bt8xH3VOlb4mqf0nqAibnDOoiPlXsisf";
 const API_ORIGIN_ENV: &str = "STREAMTUBE_VOT_API_ORIGIN";
 
 const SESSION_PATH: &str = "/session/create";
+const CACHE_PATH: &str = "/video-translation/cache";
 const TRANSLATION_PATH: &str = "/video-translation/translate";
 const AUDIO_PATH: &str = "/video-translation/audio";
 pub(crate) const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -263,6 +264,72 @@ impl<T: BinaryTransport> YandexVotClient<T> {
             bail!("VOT accepts plain HTTPS YouTube video URLs only");
         }
         Ok(())
+    }
+
+    /// Server-side cache availability preflight (`/video-translation/cache`).
+    /// Does not return an audio URL or translation ID; callers must still invoke
+    /// `/video-translation/translate` to obtain playback state.
+    pub(crate) fn check_translation_cache(
+        &mut self,
+        request: &TranslationRequest,
+    ) -> Result<ServerCacheStatus> {
+        Self::validate_video_url(&request.video_url)?;
+        let body = proto::CacheRequest {
+            url: request.video_url.clone(),
+            duration: request.duration_secs as f64,
+            language: request
+                .source_language
+                .as_deref()
+                .filter(|language| !language.trim().is_empty())
+                .unwrap_or("auto")
+                .to_owned(),
+            response_language: request.target_language.clone(),
+        }
+        .encode();
+
+        let session = self.ensure_session()?;
+        let mut headers = Self::base_headers();
+        headers.extend(proto::vtrans_headers(
+            &self.client_key,
+            &session,
+            &self.component_version,
+            CACHE_PATH,
+            &body,
+        ));
+        if request.use_lively_voice
+            && let Some(token) = self.api_token.as_deref()
+        {
+            headers.push(("Authorization".to_owned(), format!("OAuth {token}")));
+        }
+
+        let response = self
+            .transport
+            .send("POST", &self.url(CACHE_PATH), &headers, &body)
+            .context("VOT cache preflight request failed")?;
+        if response.status != 200 {
+            bail!("VOT cache preflight returned HTTP {}", response.status);
+        }
+
+        let decoded = proto::decode_cache_response(&response.body)
+            .context("invalid VOT cache preflight response")?;
+        let item = if request.use_lively_voice {
+            decoded.cloning
+        } else {
+            decoded.default
+        };
+        Ok(match item {
+            None => ServerCacheStatus::Missing,
+            Some(entry) => match entry.status {
+                0 => ServerCacheStatus::Finished,
+                2 => ServerCacheStatus::Waiting {
+                    remaining_time: entry.remaining_time,
+                },
+                3 => ServerCacheStatus::Error {
+                    message: entry.message,
+                },
+                other => ServerCacheStatus::Unknown(other),
+            },
+        })
     }
 
     fn request_translation(
@@ -633,6 +700,15 @@ pub fn upload_audio_requested_video<T: BinaryTransport>(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ServerCacheStatus {
+    Finished,
+    Waiting { remaining_time: Option<i32> },
+    Error { message: Option<String> },
+    Unknown(i32),
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranslatedAudio {
     pub translation_id: String,
     pub audio_url: String,
@@ -692,6 +768,12 @@ where
     let mut job = TranslationJob::new();
     job.start()
         .map_err(|_| anyhow::anyhow!("could not start VOT job"))?;
+    // Fail-soft server-side cache preflight (L2). Never blocks or breaks normal translation.
+    let _ = client.check_translation_cache(request);
+    if cancel.load(Ordering::SeqCst) {
+        bail!("cancelled");
+    }
+
     let mut consecutive_transient_errors = 0usize;
     let first_reply = loop {
         match client.begin(request) {
@@ -1355,6 +1437,11 @@ mod tests {
                     },
                     TransportResponse {
                         status: 200,
+                        body: Vec::new(),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
                         body: translation_response_with_remaining(2, translation_id, None, 0),
                         retry_after: None,
                     },
@@ -1444,6 +1531,11 @@ mod tests {
                         retry_after: None,
                     },
                     TransportResponse {
+                        status: 200,
+                        body: Vec::new(),
+                        retry_after: None,
+                    },
+                    TransportResponse {
                         status: 429,
                         body: Vec::new(),
                         retry_after: Some(Duration::from_secs(18)),
@@ -1505,6 +1597,11 @@ mod tests {
                         retry_after: None,
                     },
                     TransportResponse {
+                        status: 200,
+                        body: Vec::new(),
+                        retry_after: None,
+                    },
+                    TransportResponse {
                         status: 429,
                         body: Vec::new(),
                         retry_after: None,
@@ -1560,6 +1657,11 @@ mod tests {
                     },
                     TransportResponse {
                         status: 200,
+                        body: Vec::new(),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
                         body: translation_response_with_remaining(
                             5,
                             "tid-p",
@@ -1601,6 +1703,127 @@ mod tests {
         .unwrap();
         assert_eq!(done.audio_url, "https://example.invalid/final.mp3");
         assert_eq!(sleeps, vec![Duration::from_secs(15)]);
+    }
+
+    #[test]
+    fn cache_preflight_reads_default_and_cloning_independently_and_isolates_oauth() {
+        let payload = vec![
+            0x0a, 0x02, 0x08, 0x00, // default: status=0 (finished)
+            0x12, 0x04, 0x08, 0x02, 0x10, 0x14, // cloning: status=2 (waiting), remaining=20
+        ];
+        let mut std_client = YandexVotClient::new(
+            "https://api.example.invalid",
+            b"fixture-client-key".to_vec(),
+            "26.11.1.1124",
+            MockTransport {
+                responses: VecDeque::from([
+                    TransportResponse {
+                        status: 200,
+                        body: vec![
+                            0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
+                        ],
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: payload.clone(),
+                        retry_after: None,
+                    },
+                ]),
+                requests: Vec::new(),
+            },
+        )
+        .unwrap()
+        .with_api_token(Some("oauth-live-only".into()));
+
+        let mut req = TranslationRequest {
+            video_id: "cache-vid".into(),
+            video_url: "https://www.youtube.com/watch?v=cache-vid".into(),
+            duration_secs: 90,
+            source_language: Some("en".into()),
+            target_language: "ru".into(),
+            use_lively_voice: false,
+            video_title: "Cache fixture".into(),
+        };
+        assert_eq!(
+            std_client.check_translation_cache(&req).unwrap(),
+            ServerCacheStatus::Finished
+        );
+        // Standard cache preflight MUST NOT carry Authorization.
+        assert!(!std_client.transport.requests[1]
+            .2
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
+
+        // Live cache preflight reads cloning entry and carries Authorization.
+        req.use_lively_voice = true;
+        std_client.transport.responses.push_back(TransportResponse {
+            status: 200,
+            body: payload,
+            retry_after: None,
+        });
+        assert_eq!(
+            std_client.check_translation_cache(&req).unwrap(),
+            ServerCacheStatus::Waiting {
+                remaining_time: Some(20)
+            }
+        );
+        assert!(std_client.transport.requests[2]
+            .2
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "OAuth oauth-live-only"));
+    }
+
+    #[test]
+    fn cache_preflight_is_fail_soft_on_http_error_and_proceeds_to_translate() {
+        let target_url = "https://example.invalid/ok.mp3";
+        let mut client = YandexVotClient::new(
+            "https://api.example.invalid",
+            b"fixture-client-key".to_vec(),
+            "26.11.1.1124",
+            MockTransport {
+                responses: VecDeque::from([
+                    TransportResponse {
+                        status: 200,
+                        body: vec![
+                            0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
+                        ],
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 503,
+                        body: Vec::new(),
+                        retry_after: None,
+                    },
+                    TransportResponse {
+                        status: 200,
+                        body: translation_response(1, "tid-soft", Some(target_url)),
+                        retry_after: None,
+                    },
+                ]),
+                requests: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let req = TranslationRequest {
+            video_id: "soft-vid".into(),
+            video_url: "https://www.youtube.com/watch?v=soft-vid".into(),
+            duration_secs: 60,
+            source_language: Some("en".into()),
+            target_language: "ru".into(),
+            use_lively_voice: false,
+            video_title: "Soft fixture".into(),
+        };
+        let done = translate_video_with_audio_with_sleeper(
+            &mut client,
+            &req,
+            &AtomicBool::new(false),
+            5,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(done.audio_url, target_url);
     }
 
 }

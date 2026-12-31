@@ -344,6 +344,109 @@ pub fn decode_translation_response(b: &[u8]) -> Result<TranslationResponse> {
     Ok(o)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CacheRequest {
+    pub url: String,
+    pub duration: f64,
+    pub language: String,
+    pub response_language: String,
+}
+
+impl CacheRequest {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut o = vec![];
+        string(1, &self.url, &mut o);
+        // Field 2 is IEEE 754 double (wire type 1).
+        if self.duration != 0.0 {
+            key(2, 1, &mut o);
+            o.extend_from_slice(&self.duration.to_le_bytes());
+        }
+        string(3, &self.language, &mut o);
+        string(4, &self.response_language, &mut o);
+        o
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheItem {
+    /// Per upstream `FOSWLY/vot.js` `yandex.proto`:
+    /// 0 = finished, 2 = waiting, 3 = error.
+    pub status: i32,
+    pub remaining_time: Option<i32>,
+    pub message: Option<String>,
+    pub unknown0: Option<i32>,
+    pub flags: Vec<i32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheResponse {
+    pub default: Option<CacheItem>,
+    pub cloning: Option<CacheItem>,
+}
+
+fn decode_cache_item(b: &[u8]) -> Result<CacheItem> {
+    let mut r = Reader::new(b);
+    let mut o = CacheItem::default();
+    while let Some((f, w)) = r.next()? {
+        match f {
+            1 => {
+                Reader::expect(f, w, 0)?;
+                o.status = r.varint()? as i32;
+            }
+            2 => {
+                Reader::expect(f, w, 0)?;
+                o.remaining_time = Some(r.varint()? as i32);
+            }
+            3 => {
+                Reader::expect(f, w, 2)?;
+                o.message = Some(r.text()?);
+            }
+            4 => {
+                Reader::expect(f, w, 0)?;
+                o.unknown0 = Some(r.varint()? as i32);
+            }
+            5 => match w {
+                0 => o.flags.push(r.varint()? as i32),
+                2 => {
+                    let slice = r.slice()?;
+                    let mut inner = Reader::new(slice);
+                    while inner.p < inner.b.len() {
+                        o.flags.push(inner.varint()? as i32);
+                    }
+                }
+                other => {
+                    return Err(ProtoError::WrongWireType {
+                        field: f,
+                        expected: 0,
+                        actual: other,
+                    });
+                }
+            },
+            _ => r.skip(w)?,
+        }
+    }
+    Ok(o)
+}
+
+pub fn decode_cache_response(b: &[u8]) -> Result<CacheResponse> {
+    let mut r = Reader::new(b);
+    let mut o = CacheResponse::default();
+    while let Some((f, w)) = r.next()? {
+        match f {
+            1 => {
+                Reader::expect(f, w, 2)?;
+                o.default = Some(decode_cache_item(r.slice()?)?);
+            }
+            2 => {
+                Reader::expect(f, w, 2)?;
+                o.cloning = Some(decode_cache_item(r.slice()?)?);
+            }
+            _ => r.skip(w)?,
+        }
+    }
+    Ok(o)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartialAudioBuffer {
     pub chunk_id: i32,
@@ -674,5 +777,65 @@ mod tests {
             decode_session_response(&[0x0a, 1, 0xff]),
             Err(ProtoError::InvalidUtf8)
         );
+    }
+
+    #[test]
+    fn cache_request_emits_expected_field_numbers_and_wire_types() {
+        let req = CacheRequest {
+            url: "https://youtu.be/test".into(),
+            duration: 120.5,
+            language: "en".into(),
+            response_language: "ru".into(),
+        };
+        let bytes = req.encode();
+        let mut r = Reader::new(&bytes);
+        let mut fields = vec![];
+        while let Some((f, w)) = r.next().unwrap() {
+            fields.push((f, w));
+            if f == 2 {
+                assert_eq!(r.f64().unwrap(), 120.5);
+            } else {
+                r.skip(w).unwrap();
+            }
+        }
+        assert_eq!(fields, vec![(1, 2), (2, 1), (3, 2), (4, 2)]);
+    }
+
+    #[test]
+    fn cache_response_decodes_default_and_cloning_items_and_rejects_malformed() {
+        // default = { status: 0 (finished), flags: [1] }
+        let mut default_item = vec![0x08, 0x00, 0x28, 0x01];
+        // cloning = { status: 2 (waiting), remaining_time: 15, message: "wait" }
+        let mut cloning_item = vec![0x08, 0x02, 0x10, 0x0f, 0x1a, 0x04];
+        cloning_item.extend_from_slice(b"wait");
+
+        let mut payload = vec![0x0a, default_item.len() as u8];
+        payload.append(&mut default_item);
+        payload.extend_from_slice(&[0x12, cloning_item.len() as u8]);
+        payload.append(&mut cloning_item);
+
+        let decoded = decode_cache_response(&payload).unwrap();
+        assert_eq!(
+            decoded.default,
+            Some(CacheItem {
+                status: 0,
+                remaining_time: None,
+                message: None,
+                unknown0: None,
+                flags: vec![1],
+            })
+        );
+        assert_eq!(
+            decoded.cloning,
+            Some(CacheItem {
+                status: 2,
+                remaining_time: Some(15),
+                message: Some("wait".into()),
+                unknown0: None,
+                flags: vec![],
+            })
+        );
+        assert_eq!(decode_cache_response(&[]).unwrap(), CacheResponse::default());
+        assert_eq!(decode_cache_response(&[0x0a, 5, 0x08]), Err(ProtoError::Truncated));
     }
 }
