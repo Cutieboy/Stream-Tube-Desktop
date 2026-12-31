@@ -1,5 +1,13 @@
 # Tasks — Native VOT
 
+## Upstream v1.2.5 Integration & Deployment — 2027-01-01
+
+- [x] Integrate upstream `v1.2.5` (`7659f82c0049508d3b0b163b58c862e2bb99acc2`) into `integration/upstream-1.0.7`.
+- [x] Resolve conflicts in `README.md`, 15 locale JSONs (1067 keys each), `src/player/controller.rs`, `src/player/view.rs`, and `src/store.rs`.
+- [x] Pass `cargo check --locked --no-default-features`, `cargo test --locked --features native-vot -- --test-threads=1` (371 passed, 0 failed, 55 ignored), and `cargo build --release --locked --features native-vot`.
+- [x] Deploy `streamtube.exe` over `D:\Programs\Stream Tube` (SHA-256 verified) and confirm launch.
+- [ ] Real-account Yandex OAuth / Live Voices E2E verification (`L3YkPyaQCKc`).
+
 ## Native VOT Optimization — 2026-12-27
 
 - [x] Reduce default Yandex VOT polling interval to 10s, cap adaptive delay at 15s, respect server `Retry-After` (1–60s), and bound transient HTTP `429`/`503` retries at 2.

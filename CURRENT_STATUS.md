@@ -1,5 +1,14 @@
 # Current Status — Stream Tube Native VOT
 
+## Upstream v1.2.5 Integration & Deployment — 2027-01-01
+
+- **Upstream integrated:** `v1.2.5` (`7659f82c0049508d3b0b163b58c862e2bb99acc2`) merged into `integration/upstream-1.0.7` (previous head `5f60862a29192bb4b64e541d65638c329dacb442`).
+- **Conflicts resolved:** `README.md`, 15 locale JSON files (merged to 1067 keys each), `src/player/controller.rs`, `src/player/view.rs`, `src/store.rs`. `Cargo.toml`, `src/main.rs`, `src/player/proxy.rs`, and `src/ui/pages/settings.rs` auto-merged cleanly.
+- **Checks:** `cargo check --locked --no-default-features` PASS, `cargo test --locked --features native-vot -- --test-threads=1` (**371 passed, 0 failed, 55 ignored**), `cargo build --release --locked --features native-vot` PASS.
+- **Deployed:** `D:\Programs\Stream Tube\streamtube.exe` (46,016,512 bytes, SHA-256 `D0FE93DB3D0573A980312F448F7AB50519BA49C8736F93D2A50F9F6F14445ACC`), verified running (PID 46896).
+- **Permanent workflow:** After every source-code change, check the latest stable upstream release first, integrate it when newer, rebuild our fork with Native VOT, and deploy the fresh build over `D:\Programs\Stream Tube`.
+- **Remaining:** Real-account Yandex OAuth / Live Voices E2E verification (`L3YkPyaQCKc`). GitHub Actions remains disabled on the fork.
+
 ## Native VOT Optimization — 2026-12-27
 
 - **Branch / baseline:** `integration/upstream-1.0.7` (PR #1 Draft), based on `04d156ad9244705f9b8e88ead19e34b5fc2b4f56`.

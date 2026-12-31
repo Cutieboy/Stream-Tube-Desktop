@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/платформы-Windows%20%7C%20Linux%20%7C%20Android-0078D6" alt="Windows, Linux и Android">
   <img src="https://img.shields.io/badge/Rust-2024-B7410E" alt="Rust">
   <img src="https://img.shields.io/badge/лицензия-MIT-green" alt="MIT license">
-  <img src="https://img.shields.io/badge/основа-upstream%20v1.2.0-blue" alt="Upstream v1.2.0">
+  <img src="https://img.shields.io/badge/основа-upstream%20v1.2.5-blue" alt="Upstream v1.2.5">
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 - **Отмена и повторный запуск озвучки.** Перевод можно остановить; после отмены меню позволяет запустить его снова для того же ролика, если язык оригинала известен и не русский.
 - **Встроенный тракт интеграции VOT.** Реализованы клиент протокола Yandex, обработка запроса исходного аудио, получение переведённой дорожки и её подключение к libmpv. Данные для перевода передаются сервису Yandex согласно логике Native VOT.
 - **Яндекс OAuth 2.0 (PKCE + DPAPI).** Поддержка авторизации для режима «Живые голоса» с изолированной отправкой токена только для Live Voices.
-- **Обновление базы до upstream v1.2.0.** В форк включены изменения основной разработки до релиза `v1.2.0` (`293562d6122cd546f651748ca5001fde9b291d4e`).
+- **Обновление базы до upstream v1.2.5.** В форк включены изменения основной разработки до релиза `v1.2.0` (`7659f82c0049508d3b0b163b58c862e2bb99acc2`).
 
 > Важно: перечисленные возможности Native VOT находятся в ветке [`feature/native-vot`](https://github.com/Cutieboy/Stream-Tube-Desktop/tree/feature/native-vot). Они не входили в базовую ветку `main` до публикации этой ветки. Проверяйте выбранную ветку перед сборкой.
 

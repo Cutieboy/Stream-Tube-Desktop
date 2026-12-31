@@ -1,5 +1,12 @@
 # Changelog
 
+## 2027-01-01 — Upstream v1.2.5 integration and Windows deployment
+
+- Merged upstream stable release `v1.2.5` (`7659f82c0049508d3b0b163b58c862e2bb99acc2`) into `integration/upstream-1.0.7` (previous head `5f60862a29192bb4b64e541d65638c329dacb442`).
+- Resolved conflicts in `README.md`, 15 locale JSON files (1067 keys each), `src/player/controller.rs`, `src/player/view.rs`, and `src/store.rs` while preserving Native VOT, Yandex OAuth/PKCE, DPAPI, Smart Mix, Live Voices, F-1 through F-5 fixes, and proxy regression tests.
+- Verified `cargo check --locked --no-default-features`, `cargo test --locked --features native-vot -- --test-threads=1` (371 passed, 0 failed, 55 ignored), and `cargo build --release --locked --features native-vot`.
+- Deployed `streamtube.exe` (46,016,512 bytes, SHA-256 `D0FE93DB3D0573A980312F448F7AB50519BA49C8736F93D2A50F9F6F14445ACC`) over `D:\Programs\Stream Tube` and confirmed launch.
+
 ## 2026-12-27 — Native VOT adaptive polling and in-memory cache
 
 - Reduced default Yandex VOT polling interval from 30s to 10s with 1–15s adaptive clamping, HTTP `Retry-After` support (clamped to 1–60s), and bounded transient `429`/`503` retries (max 2 consecutive).

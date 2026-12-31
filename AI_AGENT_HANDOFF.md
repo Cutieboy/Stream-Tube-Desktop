@@ -1,5 +1,17 @@
 # AI Agent Handoff — Stream Tube / Native VOT
 
+## Permanent Workflow Rule
+
+> **After every source-code change, check the latest stable upstream release first, integrate it when newer, rebuild our fork with Native VOT, and deploy the fresh build over `D:\Programs\Stream Tube`.**
+
+## Upstream v1.2.5 Integration & Deployment — 2027-01-01
+
+- **Branch / PR:** `integration/upstream-1.0.7` (PR #1, open in Draft).
+- **Upstream base:** `Avaneesh-Inamdar/Stream-Tube-Desktop` `v1.2.5` (`7659f82c0049508d3b0b163b58c862e2bb99acc2`), merged on top of `5f60862a29192bb4b64e541d65638c329dacb442`.
+- **Preserved:** Native VOT, Yandex OAuth/PKCE, DPAPI, Smart Mix, Live Voices, F-1 through F-5 fixes (atomic `CacheState -> InFlight::state` live invalidation + bounded 6s probe cancellation), and all proxy regression tests.
+- **Verification:** `cargo check --locked --no-default-features` PASS, `cargo test --locked --features native-vot -- --test-threads=1` (**371 passed, 0 failed, 55 ignored**), `cargo build --release --locked --features native-vot` PASS.
+- **Deployment:** `D:\Programs\Stream Tube\streamtube.exe` (46,016,512 bytes, SHA-256 `D0FE93DB3D0573A980312F448F7AB50519BA49C8736F93D2A50F9F6F14445ACC`), launched and confirmed running (PID 46896). Preserved `libmpv-2.dll`, `vulkan/`, `streamtube.portable`, `unins000.*`, and all user data.
+
 ## Native VOT Optimization State — 2026-12-27
 
 - **Branch / PR:** `integration/upstream-1.0.7` (PR #1, kept open in Draft state), built on baseline `04d156ad9244705f9b8e88ead19e34b5fc2b4f56`.
