@@ -104,6 +104,47 @@ pub fn is_ad(v: &Value) -> bool {
     }
 }
 
+/// Keeps a name or title on one line. YouTube sometimes sends line breaks in
+/// them (often trailing ones, e.g. a channel named "Wallen Vibes \n\n"), which
+/// showed as blank lines under the name.
+pub fn one_line(text: &mut String) {
+    const BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+    if !text.contains(BREAKS) && text.trim().len() == text.len() {
+        return;
+    }
+    *text = text.split(BREAKS).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+}
+
+/// Whether a video renderer carries the "Members only" badge (web lockups use
+/// `badgeStyle: BADGE_MEMBERS_ONLY`, TV tiles and old renderers
+/// `style: BADGE_STYLE_TYPE_MEMBERS_ONLY`; the label text is in the account's language).
+pub fn is_members_only(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.iter().any(|(k, c)| {
+            ((k == "style" || k == "badgeStyle") && matches!(c.as_str(), Some("BADGE_MEMBERS_ONLY" | "BADGE_STYLE_TYPE_MEMBERS_ONLY")))
+                || is_members_only(c)
+        }),
+        Value::Array(a) => a.iter().any(is_members_only),
+        _ => false,
+    }
+}
+
+/// The feedback token of the first menu action among `icons` in a video node:
+/// youtube.com's "Not interested" (`NOT_INTERESTED`), or the history's remove
+/// entries (`DELETE`, `REMOVE_FROM_HISTORY`).
+pub fn feedback_token(v: &Value, icons: &[&str]) -> Option<String> {
+    let mut items = Vec::new();
+    find_all(v, "menuServiceItemRenderer", &mut items);
+    find_all(v, "listItemViewModel", &mut items);
+    items.into_iter().find_map(|item| {
+        let icon = find(item, "iconType").or_else(|| find(item, "imageName")).and_then(Value::as_str);
+        if !icon.is_some_and(|i| icons.contains(&i)) {
+            return None;
+        }
+        find(item, "feedbackEndpoint")?.get("feedbackToken")?.as_str().map(str::to_owned)
+    })
+}
+
 /// Largest thumbnail url in a {thumbnails:[...]} or {sources:[...]} object.
 pub fn best_thumb(v: &Value) -> Option<String> {
     let arr = v
@@ -120,6 +161,34 @@ pub fn best_thumb(v: &Value) -> Option<String> {
         .min_by_key(|t| w(t) * h(t).max(1))
         .or_else(|| arr.iter().max_by_key(w))?;
     best.get("url").and_then(Value::as_str).map(fix_url).map(|u| limit_avatar(&u))
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use serde_json::json;
+
+    #[test]
+    fn finds_the_wanted_menu_token_and_ignores_other_actions() {
+        let node = json!({
+            "menu": {"menuRenderer": {"items": [
+                {"menuServiceItemRenderer": {
+                    "icon": {"iconType": "WATCH_LATER"},
+                    "serviceEndpoint": {"playlistEditEndpoint": {}}
+                }},
+                {"menuServiceItemRenderer": {
+                    "icon": {"iconType": "NOT_INTERESTED"},
+                    "serviceEndpoint": {"feedbackEndpoint": {"feedbackToken": "not-interested-token"}}
+                }},
+                {"menuServiceItemRenderer": {
+                    "icon": {"iconType": "DELETE"},
+                    "serviceEndpoint": {"feedbackEndpoint": {"feedbackToken": "remove-token"}}
+                }}
+            ]}}
+        });
+        assert_eq!(super::feedback_token(&node, &["NOT_INTERESTED"]).as_deref(), Some("not-interested-token"));
+        assert_eq!(super::feedback_token(&node, &["DELETE", "REMOVE_FROM_HISTORY"]).as_deref(), Some("remove-token"));
+        assert_eq!(super::feedback_token(&node, &["SHARE"]), None);
+    }
 }
 
 #[cfg(test)]
@@ -216,7 +285,24 @@ fn relative_secs(s: &str) -> Option<i64> {
     if COUNTS.iter().any(|c| lower.contains(c)) {
         return None;
     }
-    let start = lower.find(|c: char| c.is_ascii_digit())?;
+    let Some(start) = lower.find(|c: char| c.is_ascii_digit()) else {
+        let seconds = match s.trim().strip_prefix("قبل ")? {
+            "دقيقة" | "دقيقة واحدة" => MIN,
+            "دقيقتين" => 2 * MIN,
+            "ساعة" | "ساعة واحدة" => HOUR,
+            "ساعتين" => 2 * HOUR,
+            "يوم" | "يوم واحد" => DAY,
+            "يومين" => 2 * DAY,
+            "أسبوع" | "أسبوع واحد" => 7 * DAY,
+            "أسبوعين" => 14 * DAY,
+            "شهر" | "شهر واحد" => 30 * DAY,
+            "شهرين" => 60 * DAY,
+            "سنة" | "سنة واحدة" => 365 * DAY,
+            "سنتين" => 730 * DAY,
+            _ => return None,
+        };
+        return Some(seconds);
+    };
     let rest = &lower[start..];
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     let n: i64 = digits.parse().ok()?;
@@ -258,9 +344,9 @@ fn relative_secs(s: &str) -> Option<i64> {
     // hours, not Russian "год" years). The generic one-letter prefixes come last.
     const UNITS: &[(&[&str], i64)] = &[
         (&["minggu"], 7 * DAY),
-        (&["hari", "ngày", "gün", "päiv", "nap", "døgn", "zi", "ден", "дн", "dzie", "ημέρ", "يوم", "أيام", "दिन", "วัน", "日", "天", "일"], DAY),
+        (&["hari", "ngày", "gün", "päiv", "nap", "døgn", "zi", "ден", "дн", "д", "dzie", "ημέρ", "يوم", "أيام", "दिन", "วัน", "日", "天", "일"], DAY),
         (
-            &["jam", "giờ", "saat", "tunt", "tim", "hod", "ór", "час", "годин", "ώρ", "ساع", "घंट", "ชั", "時間", "小时", "小時", "시간"],
+            &["jam", "giờ", "saat", "tunt", "tim", "hod", "ór", "час", "ч", "годин", "ώρ", "ساع", "घंट", "ชั", "時間", "小时", "小時", "시간"],
             HOUR,
         ),
         (
@@ -274,24 +360,31 @@ fn relative_secs(s: &str) -> Option<i64> {
         (
             &[
                 "sem", "settiman", "woche", "week", "wk", "w", "tydz", "tyg", "veck", "uge", "uke", "viik", "hafta", "tuần", "hét", "týd", "săpt",
-                "недел", "тиж", "εβδ", "أسبوع", "أسابيع", "सप्ताह", "हफ", "สัปดา", "週", "周", "주",
+                "недел", "нед", "тиж", "εβδ", "أسبوع", "أسابيع", "सप्ताह", "हफ", "สัปดา", "週", "周", "주",
             ],
             7 * DAY,
         ),
         (&["sec", "seg", "sek", "seconde", "secondo", "detik", "san", "giây", "másod", "сек", "δευτ", "ثان", "ثوان", "सेकंड", "วินาที", "秒", "초", "s"], 1),
         (&["h", "heure", "stund", "ora", "ore", "uur", "godz"], HOUR),
-        (&["d", "jour", "j", "tag", "giorn", "dag", "dzie"], DAY),
+        // Year stems precede day stems: "jahr"/"jaar" must not hit the day "j".
         (
             &[
-                "y", "an", "añ", "jahr", "jaar", "ann", "rok", "lat", "år", "vuo", "év", "yıl", "tahun", "năm", "let", "год", "лет", "рік", "рок", "έτ",
+                "y", "an", "añ", "jahr", "jaar", "jaren", "ann", "rok", "lat", "år", "vuo", "év", "yıl", "tahun", "năm", "let", "год", "г", "лет", "л", "рік", "рок", "έτ",
                 "سن", "वर", "साल", "ปี", "年", "년", "a",
             ],
             365 * DAY,
         ),
+        (&["d", "jour", "j", "tag", "giorn", "dag", "dzie"], DAY),
     ];
     for (prefixes, secs) in UNITS {
-        // "s" and "a" only as the whole unit ("5s", "il y a 16 a"), as before
-        if prefixes.iter().any(|x| if *x == "s" || *x == "a" { u == *x } else { u.starts_with(x) }) {
+        // "s", "a" and single-letter Cyrillic units only as the whole unit ("5s", "il y a 16 a", "1 г."), as before
+        if prefixes.iter().any(|x| {
+            if matches!(*x, "s" | "a" | "г" | "д" | "л" | "ч") {
+                u == *x
+            } else {
+                u.starts_with(x)
+            }
+        }) {
             return Some(n * secs);
         }
     }
@@ -301,6 +394,14 @@ fn relative_secs(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod relative_time_tests {
     use super::relative_secs;
+
+    #[test]
+    fn arabic_dates_without_digits() {
+        assert_eq!(relative_secs("قبل يوم واحد"), Some(86400));
+        assert_eq!(relative_secs("قبل يومين"), Some(2 * 86400));
+        assert_eq!(relative_secs("يومين"), None);
+    }
+
     #[test]
     fn languages() {
         let day = 86400;
@@ -315,6 +416,7 @@ mod relative_time_tests {
             ("il y a 1 mois", 30 * day),
             ("il y a 4 ans", 4 * 365 * day),
             ("vor 3 Tagen", 3 * day),
+            ("vor 3 Jahren", 3 * 365 * day),
             ("vor 5 Stunden", 5 * 3600),
             ("hace 2 días", 2 * day),
             ("hace 1 año", 365 * day),
@@ -322,6 +424,8 @@ mod relative_time_tests {
             ("3 giorni fa", 3 * day),
             ("2 ore fa", 7200),
             ("1 uur geleden", 3600),
+            ("3 jaar geleden", 3 * 365 * day),
+            ("3 jaren geleden", 3 * 365 * day),
             ("il y a 1 m.", 30 * day),
             ("il y a 16 a", 16 * 365 * day),
             ("il y a 2\u{a0}j", 2 * day),
@@ -338,6 +442,13 @@ mod relative_time_tests {
             ("11 дней назад", 11 * day),
             ("2 года назад", 2 * 365 * day),
             ("6 лет назад", 6 * 365 * day),
+            ("1 г. назад", 365 * day),
+            ("5 л. назад", 5 * 365 * day),
+            ("2 нед. назад", 14 * day),
+            ("2 мес. назад", 60 * day),
+            ("2 дн. назад", 2 * day),
+            ("3 ч назад", 3 * 3600),
+            ("57 мин. назад", 57 * 60),
             ("20 годин тому", 20 * 3600),
             ("4 дні тому", 4 * day),
             ("1 рік тому", 365 * day),
@@ -418,7 +529,7 @@ pub fn relative_from_ts(ts: i64) -> String {
     use crate::i18n::{self, AppLanguage};
 
     let d = (now() - ts).max(0);
-    let (n, messages, ru, uk) = if d < 60 {
+    let (n, messages, ru, uk, pl, ar) = if d < 60 {
         return i18n::t("just now").into();
     } else if d < 3600 {
         (
@@ -426,6 +537,8 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} minute ago", "{0} minutes ago"],
             ["минуту", "минуты", "минут"],
             ["хвилину", "хвилини", "хвилин"],
+            ["minutę", "minuty", "minut"],
+            ["دقيقة واحدة", "دقيقتين", "دقائق", "دقيقة"],
         )
     } else if d < 86400 {
         (
@@ -433,6 +546,8 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} hour ago", "{0} hours ago"],
             ["час", "часа", "часов"],
             ["годину", "години", "годин"],
+            ["godzinę", "godziny", "godzin"],
+            ["ساعة واحدة", "ساعتين", "ساعات", "ساعة"],
         )
     } else if d < 7 * 86400 {
         (
@@ -440,6 +555,8 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} day ago", "{0} days ago"],
             ["день", "дня", "дней"],
             ["день", "дні", "днів"],
+            ["dzień", "dni", "dni"],
+            ["يوم واحد", "يومين", "أيام", "يوماً"],
         )
     } else if d < 30 * 86400 {
         (
@@ -447,6 +564,8 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} week ago", "{0} weeks ago"],
             ["неделю", "недели", "недель"],
             ["тиждень", "тижні", "тижнів"],
+            ["tydzień", "tygodnie", "tygodni"],
+            ["أسبوع واحد", "أسبوعين", "أسابيع", "أسبوعاً"],
         )
     } else if d < 365 * 86400 {
         (
@@ -454,6 +573,8 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} month ago", "{0} months ago"],
             ["месяц", "месяца", "месяцев"],
             ["місяць", "місяці", "місяців"],
+            ["miesiąc", "miesiące", "miesięcy"],
+            ["شهر واحد", "شهرين", "أشهر", "شهراً"],
         )
     } else {
         (
@@ -461,19 +582,39 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} year ago", "{0} years ago"],
             ["год", "года", "лет"],
             ["рік", "роки", "років"],
+            ["rok", "lata", "lat"],
+            ["سنة واحدة", "سنتين", "سنوات", "سنة"],
         )
     };
+
+    if i18n::language() == AppLanguage::Arabic {
+        return match n {
+            1 => format!("قبل {}", ar[0]),
+            2 => format!("قبل {}", ar[1]),
+            3..=10 => format!("قبل {n} {}", ar[2]),
+            _ => format!("قبل {n} {}", ar[3]),
+        };
+    }
 
     let (forms, suffix) = match i18n::language() {
         AppLanguage::Russian => (ru, "назад"),
         AppLanguage::Ukrainian => (uk, "тому"),
+        AppLanguage::Polish => (pl, "temu"),
         _ => return i18n::format(messages[usize::from(n != 1)], &[&n]),
     };
-    let form = match (n % 100, n % 10) {
-        (11..=14, _) => forms[2],
-        (_, 1) => forms[0],
-        (_, 2..=4) => forms[1],
-        _ => forms[2],
+    let form = if i18n::language() == AppLanguage::Polish {
+        match n {
+            1 => forms[0],
+            _ if matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14) => forms[1],
+            _ => forms[2],
+        }
+    } else {
+        match (n % 100, n % 10) {
+            (11..=14, _) => forms[2],
+            (_, 1) => forms[0],
+            (_, 2..=4) => forms[1],
+            _ => forms[2],
+        }
     };
     format!("{n} {form} {suffix}")
 }
@@ -530,5 +671,21 @@ mod count_tests {
         assert_eq!(parse_count("27,124"), Some(27_124));
         assert_eq!(parse_count("403"), Some(403));
         assert_eq!(parse_count("Like"), None);
+    }
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    #[test]
+    fn names_lose_line_breaks() {
+        let mut name = String::from("Wallen Vibes \n\n");
+        super::one_line(&mut name);
+        assert_eq!(name, "Wallen Vibes");
+        let mut title = String::from("Part one\r\nPart two");
+        super::one_line(&mut title);
+        assert_eq!(title, "Part one Part two");
+        let mut plain = String::from("Already fine");
+        super::one_line(&mut plain);
+        assert_eq!(plain, "Already fine");
     }
 }

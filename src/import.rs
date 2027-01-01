@@ -33,6 +33,108 @@ fn channel_id_from_url(u: &str) -> Option<String> {
     (id.len() == 24).then_some(id)
 }
 
+fn is_channel_id(id: &str) -> bool {
+    id.len() == 24 && id.starts_with("UC") && id[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Channels blocked in FreeTube, read from its `settings.db`. NeDB keeps one JSON
+/// record per line, and `channelsHidden` holds a JSON string of channel objects
+/// (older versions stored plain channel ID strings).
+pub fn freetube_blocked_channels(text: &str) -> Vec<(String, String)> {
+    let mut channels: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
+        if record.get("_id").and_then(Value::as_str) != Some("channelsHidden") {
+            continue;
+        }
+        let value = match record.get("value") {
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+            Some(v) => Some(v.clone()),
+            None => None,
+        };
+        let Some(Value::Array(entries)) = value else { continue };
+        // NeDB keeps old versions of a record in the same file: the last one
+        // wins. A malformed latest revision is skipped above, so the previous
+        // valid one stays rather than wiping the list.
+        channels.clear();
+        for entry in entries {
+            let (id, name) = match entry {
+                Value::String(id) => (id, String::new()),
+                Value::Object(o) => (
+                    o.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    o.get("preferredName").and_then(Value::as_str).unwrap_or_default().to_string(),
+                ),
+                _ => continue,
+            };
+            let id = id.trim().to_string();
+            if !is_channel_id(&id) || channels.iter().any(|(c, _)| *c == id) {
+                continue;
+            }
+            let name = if name.trim().is_empty() { id.clone() } else { name.trim().to_string() };
+            channels.push((id, name));
+        }
+    }
+    channels
+}
+
+/// Replaces placeholder names (legacy FreeTube entries store only the ID) with
+/// the local subscription name when the channel is followed.
+fn fill_legacy_names(channels: &mut [(String, String)], known: impl Iterator<Item = (String, String)>) {
+    let known: std::collections::HashMap<String, String> = known.collect();
+    for (id, name) in channels {
+        if name == id {
+            if let Some(subscribed) = known.get(id) {
+                *name = subscribed.clone();
+            }
+        }
+    }
+}
+
+/// FreeTube's settings.db is a few kilobytes of settings, so a larger file is
+/// the wrong pick (a video, another app's database) and is not loaded.
+const MAX_FREETUBE_DB: u64 = 16 * 1024 * 1024;
+
+/// Reads at most `max` bytes; a longer file is an error instead of a large
+/// allocation.
+fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let read = std::fs::File::open(path)?.take(max + 1).read_to_end(&mut buf)?;
+    anyhow::ensure!(read as u64 <= max, "not a FreeTube settings.db: the file is larger than {} MB", max / (1024 * 1024));
+    Ok(buf)
+}
+
+/// Adds the channels blocked in FreeTube to Settings → Content filters and
+/// returns how many were new.
+pub fn import_freetube_blocked_channels(path: &Path) -> Result<usize> {
+    let raw = read_capped(path, MAX_FREETUBE_DB)?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut channels = freetube_blocked_channels(&text);
+    if channels.is_empty() {
+        return Ok(0);
+    }
+    if channels.iter().any(|(id, name)| id == name) {
+        fill_legacy_names(
+            &mut channels,
+            store::subscriptions().into_iter().map(|s| (s.channel_id, s.name)),
+        );
+    }
+    let mut added = 0;
+    store::update_settings(|s| {
+        for (id, name) in channels {
+            if !s.blocked_channels.iter().any(|(c, _)| *c == id) {
+                s.blocked_channels.push((id, name));
+                added += 1;
+            }
+        }
+    });
+    Ok(added)
+}
+
 pub fn import_file(path: &Path) -> Result<ImportReport> {
     let raw = std::fs::read(path)?;
     let text = String::from_utf8_lossy(&raw).trim_start_matches('\u{feff}').to_string();
@@ -134,9 +236,8 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
         }
         for h in v["history"].as_array().into_iter().flatten() {
             if let Ok(vi) = serde_json::from_value::<VideoItem>(h["video"].clone()) {
-                store::history_add(&vi);
-                store::history_progress(&vi.id, h["progress"].as_f64().unwrap_or(0.0), h["duration"].as_f64().unwrap_or(0.0));
-                rep.history += 1;
+                let added = store::history_import(&vi, h["watched_at"].as_i64(), h["progress"].as_f64().unwrap_or(0.0), h["duration"].as_f64().unwrap_or(0.0));
+                rep.history += added as usize;
             }
         }
         for p in v["playlists"].as_array().into_iter().flatten() {
@@ -151,7 +252,7 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
             }
         }
         for p in v["profiles"].as_array().into_iter().flatten() {
-            let pid = store::create_profile(p["name"].as_str().unwrap_or("Profile"), p["color"].as_u64().unwrap_or(0x3ea6ff) as u32);
+            let pid = existing_or_new_profile(p["name"].as_str().unwrap_or("Profile"), p["color"].as_u64().unwrap_or(0x3ea6ff) as u32);
             for c in p["channels"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 store::set_profile_channel(pid, c, true);
             }
@@ -194,8 +295,8 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 channel_id,
                 ..Default::default()
             };
-            store::history_add(&vi);
-            rep.history += 1;
+            let watched_at = e["time"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp());
+            rep.history += store::history_import(&vi, watched_at, 0.0, 0.0) as usize;
         }
         // single FreeTube playlist export array
         if rep.history == 0 {
@@ -222,6 +323,14 @@ fn existing_or_new_playlist(name: &str) -> i64 {
         .unwrap_or_else(|| store::playlist_create(name))
 }
 
+fn existing_or_new_profile(name: &str, color: u32) -> i64 {
+    store::profiles()
+        .into_iter()
+        .find(|p| p.name == name)
+        .map(|p| p.id)
+        .unwrap_or_else(|| store::create_profile(name, color))
+}
+
 fn freetube_video(v: &Value) -> Option<VideoItem> {
     let id = v["videoId"].as_str()?.to_string();
     Some(VideoItem {
@@ -244,7 +353,7 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
     if let Some(subs) = v["subscriptions"].as_array() {
         let profile_name = v["name"].as_str().unwrap_or("");
         let pid = if v["_id"].as_str() != Some("allChannels") && !profile_name.is_empty() {
-            Some(store::create_profile(profile_name, 0x3ea6ff))
+            Some(existing_or_new_profile(profile_name, 0x3ea6ff))
         } else {
             None
         };
@@ -278,10 +387,9 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
     if v.get("timeWatched").is_some() {
         if let Some(mut vi) = freetube_video(v) {
             vi.views_text = v["viewCount"].as_u64().map(|c| format!("{} views", crate::api::json::compact_number(c)));
-            store::history_add(&vi);
+            let watched_at = v["timeWatched"].as_f64().map(|ms| (ms / 1000.0) as i64);
             let progress = v["watchProgress"].as_f64().unwrap_or(0.0);
-            store::history_progress(&vi.id, progress, vi.duration_secs.unwrap_or(0) as f64);
-            rep.history += 1;
+            rep.history += store::history_import(&vi, watched_at, progress, vi.duration_secs.unwrap_or(0) as f64) as usize;
         }
     }
 }
@@ -361,6 +469,100 @@ mod tests {
     fn csv_split() {
         assert_eq!(split_csv("a,\"b, c\",d"), vec!["a", "b, c", "d"]);
         assert_eq!(channel_id_from_url("http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA"), Some("UCsBjURrPoezykLs9EqgamOA".into()));
+    }
+
+    #[test]
+    fn imported_history_keeps_its_dates_and_profiles_are_not_doubled() {
+        let find = |id: &str| store::history_list("", usize::MAX).into_iter().find(|h| h.video.id == id).unwrap();
+        let takeout: Value = serde_json::from_str(
+            r#"[{"titleUrl":"https://www.youtube.com/watch?v=imptakeout1","title":"Watched A","time":"2023-05-01T10:00:00.500Z"}]"#,
+        )
+        .unwrap();
+        let mut rep = ImportReport::default();
+        import_json_value(&takeout, &mut rep).unwrap();
+        assert_eq!(rep.history, 1);
+        assert_eq!(find("imptakeout1").watched_at, 1682935200);
+
+        let freetube: Value = serde_json::from_str(r#"{"videoId":"impfreetub1","title":"B","timeWatched":1600000000123,"watchProgress":42.5,"lengthSeconds":100}"#).unwrap();
+        import_freetube_line(&freetube, &mut rep);
+        let b = find("impfreetub1");
+        assert_eq!((b.watched_at, b.progress, b.duration), (1600000000, 42.5, 100.0));
+
+        // an older backup doesn't take the entry back in time
+        assert!(store::history_import(&b.video, Some(1500000000), 5.0, 100.0));
+        let b = find("impfreetub1");
+        assert_eq!((b.watched_at, b.progress), (1600000000, 42.5));
+
+        let backup: Value = serde_json::from_str(r#"{"streamtube":1,"profiles":[{"name":"Import test","color":1,"channels":[]}]}"#).unwrap();
+        import_json_value(&backup, &mut rep).unwrap();
+        import_json_value(&backup, &mut rep).unwrap();
+        assert_eq!(store::profiles().iter().filter(|p| p.name == "Import test").count(), 1);
+    }
+
+    #[test]
+    fn reads_channels_hidden_from_a_freetube_settings_db() {
+        let db = concat!(
+            "{\"_id\":\"currentLocale\",\"value\":\"en-US\"}\n",
+            "{\"_id\":\"channelsHidden\",\"value\":\"[]\"}\n",
+            "{\"_id\":\"channelsHidden\",\"value\":\"[{\\\"name\\\":\\\"UCJTBRN07wXXuUNZ722TtQYg\\\",\\\"preferredName\\\":\\\"Some Channel\\\"},{\\\"name\\\":\\\"UCabcdefghijklmnopqrstuv\\\",\\\"preferredName\\\":\\\"\\\"}]\"}\n",
+            // an appended update: legacy ID string, a duplicate, and an invalid entry
+            "{\"_id\":\"channelsHidden\",\"value\":\"[\\\"UCJTBRN07wXXuUNZ722TtQYg\\\",{\\\"name\\\":\\\"UCabcdefghijklmnopqrstuv\\\",\\\"preferredName\\\":\\\"A Channel\\\"},{\\\"name\\\":\\\"not-an-id\\\"}]\"}\n",
+        );
+        assert_eq!(
+            super::freetube_blocked_channels(db),
+            vec![
+                ("UCJTBRN07wXXuUNZ722TtQYg".to_string(), "UCJTBRN07wXXuUNZ722TtQYg".to_string()),
+                ("UCabcdefghijklmnopqrstuv".to_string(), "A Channel".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_freetube_settings_adds_nothing() {
+        assert!(super::freetube_blocked_channels("not json\n").is_empty());
+        assert!(super::freetube_blocked_channels(
+            "{\"_id\":\"channelsHidden\",\"value\":\"not json\"}\n"
+        ).is_empty());
+        // a value that is valid JSON but not a channel array
+        assert!(super::freetube_blocked_channels(
+            "{\"_id\":\"channelsHidden\",\"value\":\"{\\\"name\\\":\\\"UCJTBRN07wXXuUNZ722TtQYg\\\"}\"}\n"
+        ).is_empty());
+    }
+
+    #[test]
+    fn a_broken_last_revision_keeps_the_previous_one() {
+        let db = concat!(
+            "{\"_id\":\"channelsHidden\",\"value\":\"[\\\"UCJTBRN07wXXuUNZ722TtQYg\\\"]\"}\n",
+            "{\"_id\":\"channelsHidden\",\"value\":\"not json\"}\n",
+        );
+        assert_eq!(super::freetube_blocked_channels(db).len(), 1);
+    }
+
+    #[test]
+    fn legacy_ids_take_the_name_of_a_local_subscription() {
+        let mut channels = vec![
+            ("UCJTBRN07wXXuUNZ722TtQYg".to_string(), "UCJTBRN07wXXuUNZ722TtQYg".to_string()),
+            ("UCabcdefghijklmnopqrstuv".to_string(), "Preferred".to_string()),
+        ];
+        let known = vec![
+            ("UCJTBRN07wXXuUNZ722TtQYg".to_string(), "Subscribed".to_string()),
+            ("UCabcdefghijklmnopqrstuv".to_string(), "Other".to_string()),
+        ];
+        super::fill_legacy_names(&mut channels, known.into_iter());
+        assert_eq!(channels[0].1, "Subscribed");
+        assert_eq!(channels[1].1, "Preferred");
+    }
+
+    #[test]
+    fn a_file_over_the_size_limit_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("st-freetube-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        std::fs::write(&path, [0u8; 20]).unwrap();
+        let over = super::read_capped(&path, 10);
+        assert!(over.is_err(), "{over:?}");
+        assert_eq!(super::read_capped(&path, 20).unwrap().len(), 20);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

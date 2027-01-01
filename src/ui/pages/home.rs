@@ -36,6 +36,28 @@ fn freshen(items: Vec<Item>) -> Vec<Item> {
     fresh
 }
 
+/// What identifies an item in the feed, so the same video, channel or playlist
+/// isn't shown twice.
+fn item_key(i: &Item) -> (u8, &str) {
+    match i {
+        Item::Video(v) => (0, v.id.as_str()),
+        Item::Channel(c) => (1, c.id.as_str()),
+        Item::Playlist(p) => (2, p.id.as_str()),
+    }
+}
+
+/// Keeps the first of each item, and drops any already in `shown`. YouTube's
+/// next pages often repeat videos from earlier ones, and a feed mixed from
+/// several sources can hold the same video twice.
+fn unique(items: Vec<Item>, shown: &[Item]) -> Vec<Item> {
+    let mut seen: std::collections::HashSet<(u8, String)> =
+        shown.iter().map(|i| { let (k, id) = item_key(i); (k, id.to_owned()) }).collect();
+    items
+        .into_iter()
+        .filter(|i| { let (k, id) = item_key(i); id.is_empty() || seen.insert((k, id.to_owned())) })
+        .collect()
+}
+
 /// Where the home feed comes from, so a cached feed is only shown for the same source.
 fn feed_source() -> &'static str {
     if crate::api::web::connected() {
@@ -54,6 +76,9 @@ const CACHE_VERSION: i64 = 2;
 /// The home feed from the last session, shown at once when the app starts while
 /// the new one loads. Kept for three days.
 fn cached_home() -> Option<Vec<Item>> {
+    if crate::incognito::active() {
+        return None;
+    }
     let v: serde_json::Value = serde_json::from_str(&store::kv_get("home_cache")?).ok()?;
     if v.get("version").and_then(serde_json::Value::as_i64) != Some(CACHE_VERSION)
         || v.get("source")?.as_str()? != feed_source()
@@ -66,6 +91,9 @@ fn cached_home() -> Option<Vec<Item>> {
 }
 
 fn save_home(items: &[Item]) {
+    if crate::incognito::active() {
+        return;
+    }
     let v = serde_json::json!({
         "version": CACHE_VERSION,
         "source": feed_source(),
@@ -111,7 +139,7 @@ fn recently_uploaded() -> anyhow::Result<Vec<Item>> {
     if crate::api::auth::signed_in() {
         add(crate::api::auth::subscriptions_feed());
     }
-    if !store::subscriptions().is_empty() {
+    if !crate::incognito::active() && !store::subscriptions().is_empty() {
         let (feed, _) = crate::feed::cached_feed(None);
         videos.extend(feed.into_iter().take(150));
     }
@@ -150,9 +178,11 @@ pub struct HomePage {
     continuation: Option<String>,
     loading_more: bool,
     scroll: ListState,
+    chip_scroll: ScrollHandle,
     rows: Arc<Vec<FeedRow>>,
     row_size: (Pixels, Pixels),
     serial: u64,
+    feed_hidden: bool,
     /// redraws the music mode button when the mode changes elsewhere
     _music: Subscription,
 }
@@ -182,10 +212,17 @@ fn feed_rows(items: &[Item], settings: &store::Settings, columns: usize, width: 
                 continue;
             }
         }
+        // a blocked channel's card leaves the feed like its videos do (#267)
+        if matches!(item, Item::Channel(c) if store::is_blocked_channel(&c.id, settings)) {
+            continue;
+        }
         cards.push(index);
     }
 
-    let split = cards.len().min(12);
+    // about 12 cards before the Shorts shelf, in whole rows: 12 leaves a ragged
+    // third row at 5 or 7 columns (#480)
+    let columns = columns.max(1);
+    let split = cards.len().min(12usize.div_ceil(columns) * columns);
     let (first, rest) = cards.split_at(split);
     let mut rows = Vec::new();
     for (index, row) in first.chunks(columns).enumerate() {
@@ -240,9 +277,11 @@ impl HomePage {
             continuation: None,
             loading_more: false,
             scroll: ListState::new(0, ListAlignment::Top, px(0.)),
+            chip_scroll: ScrollHandle::new(),
             rows: Arc::default(),
             row_size: (px(0.), px(0.)),
             serial: 0,
+            feed_hidden: false,
             _music: cx.observe_global::<crate::ui::music::MusicMode>(|this, cx| {
                 if this.chip == MUSIC_CHIP {
                     cx.notify();
@@ -262,11 +301,16 @@ impl HomePage {
         self.serial += 1;
         let serial = self.serial;
         let chip = self.chip;
+        self.feed_hidden = chip == 0 && store::settings_snapshot().hide_home_feed;
+        if self.feed_hidden {
+            cx.notify();
+            return;
+        }
         // at startup, show the last feed right away instead of a spinner
         let mut from_cache = false;
-        if chip == 0 && !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if chip == 0 && !crate::incognito::active() && !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
             if let Some(items) = cached_home() {
-                self.items = Load::Ready(Arc::new(items));
+                self.items = Load::Ready(Arc::new(unique(items, &[])));
                 from_cache = true;
             }
         }
@@ -321,17 +365,20 @@ impl HomePage {
                     return Ok((recently_uploaded()?, None));
                 }
                 if chip == 0 {
-                    let subs = store::subscriptions();
-                    if !subs.is_empty() {
-                        let (mut feed, oldest) = crate::feed::cached_feed(None);
-                        let stale = oldest.map(|o| crate::api::json::now() - o > 3600).unwrap_or(true);
-                        if feed.is_empty() || stale {
-                            feed = crate::feed::refresh(None, |_, _| {}).0;
+                    if !crate::incognito::active() {
+                        let subs = store::subscriptions();
+                        if !subs.is_empty() {
+                            let (mut feed, oldest) = crate::feed::cached_feed(None);
+                            let stale = oldest.map(|o| crate::api::json::now() - o > 3600).unwrap_or(true);
+                            if feed.is_empty() || stale {
+                                feed = crate::feed::refresh(None, |_, _| {}).0;
+                            }
+                            // only the subscriptions: popular videos from unrelated channels mixed
+                            // in here read as random videos in the feed
+                            let items: Vec<Item> = feed.into_iter().take(80).map(Item::Video).collect();
+                            // newest first, but one channel that uploads a lot doesn't fill the screen (#309)
+                            return Ok((freshen(crate::recommend::spread_by_channel(items)), None));
                         }
-                        // only the subscriptions: popular videos from unrelated channels mixed
-                        // in here read as random videos in the feed
-                        let items: Vec<Item> = feed.into_iter().take(80).map(Item::Video).collect();
-                        return Ok((freshen(items), None));
                     }
                     // no subscriptions: popular from several categories, interleaved
                     let lists: Vec<Vec<Item>> = std::thread::scope(|s| {
@@ -383,6 +430,7 @@ impl HomePage {
                 crate::perf::mark("home feed fetched");
                 match res {
                     Ok((items, cont)) => {
+                        let items = unique(items, &[]);
                         if chip == 0 && !items.is_empty() {
                             save_home(&items);
                         }
@@ -442,7 +490,8 @@ impl HomePage {
                 this.loading_more = false;
                 if let Ok(p) = res {
                     if let Some(items) = this.items.ready_mut() {
-                        Arc::make_mut(items).extend(p.items);
+                        let more = unique(p.items, items);
+                        Arc::make_mut(items).extend(more);
                     }
                     this.continuation = p.continuation;
                 } else {
@@ -491,13 +540,16 @@ impl Render for HomePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let s = store::settings_snapshot();
+        if self.feed_hidden != (self.chip == 0 && s.hide_home_feed) {
+            self.load(cx);
+        }
         let rem = window.rem_size();
         let width = content_width(cx);
-        let (columns, card_width) = grid_columns(width, 300.0, rem);
-        let mut chips = div().flex().gap_3().py_3().px_6().bg(p.bg).child(
+        let (columns, card_width) = grid_columns(width, 340.0, rem);
+        let mut chips: Vec<AnyElement> = vec![
             chip(
                 "chip-all",
-                if crate::api::auth::signed_in() || crate::api::web::connected() || !store::subscriptions().is_empty() {
+                if !crate::incognito::active() && (crate::api::auth::signed_in() || crate::api::web::connected() || !store::subscriptions().is_empty()) {
                     t("All")
                 } else if crate::recommend::available() {
                     t("For you")
@@ -510,33 +562,45 @@ impl Render for HomePage {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.chip = 0;
                     this.load(cx);
-                })),
-        );
-        chips = chips.child(chip("chip-recent", t("Recently uploaded"), self.chip == RECENT, cx).on_click(cx.listener(|this, _, _, cx| {
-            this.chip = RECENT;
-            this.load(cx);
-        })));
+                }))
+                .into_any_element(),
+        ];
+        if !crate::incognito::active() {
+            chips.push(
+                chip("chip-recent", t("Recently uploaded"), self.chip == RECENT, cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.chip = RECENT;
+                        this.load(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         if !s.hide_explore {
             for (i, (name, _)) in EXPLORE.iter().enumerate() {
-                chips = chips.child(chip(SharedString::from(format!("chip-{i}")), t(name), self.chip == i + 1, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.chip = i + 1;
-                        this.load(cx);
-                    },
-                )));
+                chips.push(
+                    chip(SharedString::from(format!("chip-{i}")), t(name), self.chip == i + 1, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.chip = i + 1;
+                            this.load(cx);
+                        }))
+                        .into_any_element(),
+                );
             }
         }
         if self.chip == MUSIC_CHIP {
             let on = crate::ui::music::on(cx);
-            chips = chips.child(div().flex_1()).child(
+            chips.push(div().flex_1().into_any_element());
+            chips.push(
                 chip("chip-music-mode", t(if on { "Leave music mode" } else { "Music mode" }), on, cx)
-                    .on_click(move |_, _, cx| crate::ui::music::set(!on, cx)),
+                    .on_click(move |_, _, cx| crate::ui::music::set(!on, cx))
+                    .into_any_element(),
             );
         }
         let message = |content: AnyElement| {
             div().absolute().inset_0().px_6().pt_2().pb_24().child(content).into_any_element()
         };
         let body: AnyElement = match &self.items {
+            _ if self.feed_hidden => div().into_any_element(),
             Load::Loading => message(spinner(cx).into_any_element()),
             Load::Error(e) => message(error_state(e, cx).into_any_element()),
             Load::Ready(items) => {
@@ -568,7 +632,34 @@ impl Render for HomePage {
             .size_full()
             .flex()
             .flex_col()
-            .child(chips.overflow_hidden())
+            .child(chip_row("home-chips", &self.chip_scroll, chips, cx.entity_id(), cx).py_3().bg(p.bg))
             .child(scroll_viewport("home-scroll", &self.scroll, body, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{item_key, unique};
+    use crate::api::types::{Item, VideoItem};
+
+    fn video(id: &str) -> Item {
+        Item::Video(VideoItem { id: id.into(), ..Default::default() })
+    }
+
+    fn ids(items: &[Item]) -> Vec<&str> {
+        items.iter().map(|i| item_key(i).1).collect()
+    }
+
+    #[test]
+    fn unique_drops_repeats_within_and_across_pages() {
+        let first = unique(vec![video("a"), video("b"), video("a")], &[]);
+        assert_eq!(ids(&first), ["a", "b"]);
+        let next = unique(vec![video("b"), video("c"), video("c")], &first);
+        assert_eq!(ids(&next), ["c"]);
+    }
+
+    #[test]
+    fn unique_keeps_items_without_an_id() {
+        assert_eq!(unique(vec![video(""), video("")], &[]).len(), 2);
     }
 }

@@ -44,13 +44,36 @@ impl Global for Downloads {}
 
 pub const TRANSCRIPTS: &[(&str, &str)] = &[("txt", "Transcript (.txt)"), ("srt", "Subtitles (.srt)")];
 
-pub const FORMATS: &[(&str, &str)] = &[
-    ("1080", "1080p (recommended)"),
-    ("best", "Best available (up to 4K, large files)"),
-    ("720", "Up to 720p"),
-    ("480", "Up to 480p"),
-    ("audio", "Audio only"),
+/// Download formats: (id, label, whether the menu starts a new group with it).
+pub const FORMATS: &[(&str, &str, bool)] = &[
+    ("1080", "1080p (recommended)", false),
+    ("mp4", "MP4 (H.264 + AAC, 1080p)", true),
+    ("mp4-720", "MP4 (H.264 + AAC, 720p)", false),
+    ("mp4-480", "MP4 (H.264 + AAC, 480p)", false),
+    ("mp4-360", "MP4 (H.264 + AAC, 360p)", false),
+    ("best", "Best available (up to 4K, large files)", true),
+    ("720", "Up to 720p", false),
+    ("480", "Up to 480p", false),
+    ("audio", "Audio only", true),
 ];
+
+/// Where a video stands in the download list: `Some(false)` while a download of
+/// it is queued or running (even if an earlier one finished), else `Some(true)`
+/// once a finished download's file is still on disk. Transcripts and audio-only
+/// downloads don't count: the video itself isn't on disk.
+pub fn video_state(id: &str, cx: &App) -> Option<bool> {
+    let d = cx.try_global::<Downloads>()?;
+    let jobs = d.jobs.lock();
+    let mut state = None;
+    for j in jobs.iter().filter(|j| j.video.id == id && j.format != "audio" && !TRANSCRIPTS.iter().any(|(f, _)| *f == j.format)) {
+        match &j.status {
+            JobStatus::Queued | JobStatus::Running => return Some(false),
+            JobStatus::Done(path) if std::path::Path::new(path).is_file() => state = Some(true),
+            _ => {}
+        }
+    }
+    state
+}
 
 /// Starts several downloads, asking for the folder at most once.
 pub fn start_many(videos: Vec<VideoItem>, cx: &mut App) {
@@ -201,13 +224,18 @@ pub(crate) fn start_with_track(video: VideoItem, format: Option<String>, track: 
                 update(&|j| j.status = JobStatus::Cancelled);
                 return;
             }
-            let running = jobs2.lock().iter().filter(|j| j.status == JobStatus::Running).count();
-            if running < 3 {
-                break;
+            {
+                // counted and claimed under one lock, or two waiting jobs could take the last place
+                let mut jobs = jobs2.lock();
+                if jobs.iter().filter(|j| j.status == JobStatus::Running).count() < 3 {
+                    if let Some(j) = jobs.iter_mut().find(|j| j.id == jid) {
+                        j.status = JobStatus::Running;
+                    }
+                    break;
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
-        update(&|j| j.status = JobStatus::Running);
         let res = run_job(&job, track.as_ref(), &cancel, &|p, detail| {
             update(&|j| {
                 j.progress = p;
@@ -239,20 +267,26 @@ fn ensure_ticking(cx: &mut App) {
     }
     cx.default_global::<Downloads>().ticking = true;
     cx.spawn(async move |cx| {
+        let mut ended = None;
         loop {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let active = cx
                 .update(|cx| {
                     cx.refresh_windows();
                     let d = cx.default_global::<Downloads>();
-                    let active = d.jobs.lock().iter().any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
-                    if !active {
+                    let (total, active) = {
+                        let jobs = d.jobs.lock();
+                        (jobs.len(), jobs.iter().filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running)).count())
+                    };
+                    if active == 0 {
                         d.ticking = false;
                     }
-                    if !active {
+                    // saved as each one ends, so quitting with others running loses nothing
+                    if active == 0 || ended.is_some_and(|n| n != total - active) {
                         save_history(cx);
                     }
-                    active
+                    ended = Some(total - active);
+                    active > 0
                 });
             if !active {
                 break;
@@ -269,6 +303,11 @@ fn sanitize(s: &str) -> String {
         .trim()
         .chars()
         .take(150)
+        // Linux limits a name to 255 bytes; this leaves room for the id and yt-dlp's suffixes
+        .scan(0, |bytes, c| {
+            *bytes += c.len_utf8();
+            (*bytes <= 200).then_some(c)
+        })
         .collect()
 }
 
@@ -285,6 +324,28 @@ fn custom_name(video: &crate::api::types::VideoItem, template: &str) -> Option<S
     (!name.is_empty()).then_some(name)
 }
 
+/// yt-dlp's format selector for a download format.
+fn ytdlp_format(format: &str) -> String {
+    match format {
+        "audio" => "bestaudio[ext=m4a]/bestaudio".to_string(),
+        // one file with video and audio (no FFmpeg needed)
+        "single" => "b".to_string(),
+        // H.264 + AAC in an MP4 file, which TVs and older players can open (#301).
+        // Both fallbacks keep the promise: the first prefers the right codecs in
+        // an MP4 container, the second takes a muxed MP4 instead of VP9/AV1.
+        "mp4" => mp4_format(1080),
+        // the smaller MP4 choices, "mp4-720" and so on (#434)
+        f if f.starts_with("mp4-") => mp4_format(f[4..].parse().unwrap_or(1080)),
+        "best" => "bv*+ba/b".to_string(),
+        h => format!("bv*[height<={h}]+ba/b[height<={h}]/b"),
+    }
+}
+
+/// The MP4 format selector capped at `height`, see [`ytdlp_format`].
+fn mp4_format(height: u16) -> String {
+    format!("bv*[height<={height}][vcodec^=avc1][ext=mp4]+ba[acodec^=mp4a][ext=m4a]/b[height<={height}][ext=mp4]")
+}
+
 fn run_job(job: &Job, track: Option<&CaptionTrack>, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyhow::Result<String> {
     let s = store::settings_snapshot();
     // yt-dlp reads % in the output name as a template
@@ -297,13 +358,7 @@ fn run_job(job: &Job, track: Option<&CaptionTrack>, cancel: &AtomicBool, progres
     }
     let url = format!("https://www.youtube.com/watch?v={}", job.video.id);
     if let Some(bin) = streams::ytdlp_path() {
-        let fmt = match job.format.as_str() {
-            "audio" => "bestaudio[ext=m4a]/bestaudio".to_string(),
-            // one file with video and audio (no FFmpeg needed)
-            "single" => "b".to_string(),
-            "best" => "bv*+ba/b".to_string(),
-            h => format!("bv*[height<={h}]+ba/b[height<={h}]/b"),
-        };
+        let fmt = ytdlp_format(&job.format);
         let res = ytdlp_download(&bin, &dir, &url, &fmt, job, &s, ytdlp_name.as_deref(), None, cancel, progress);
         return match res {
             // YouTube wants a signed-in viewer: retry with the browser sign-in's
@@ -327,12 +382,14 @@ fn run_job(job: &Job, track: Option<&CaptionTrack>, cancel: &AtomicBool, progres
 /// videos made for kids.
 #[allow(clippy::too_many_arguments)]
 fn ytdlp_download(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, job: &Job, s: &store::Settings, ytdlp_name: Option<&str>, cookies: Option<&std::path::Path>, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyhow::Result<String> {
-        let res = match ytdlp_run(bin, dir, url, fmt, s, &[], ytdlp_name, cookies, cancel, progress) {
+        // The MP4 options ("mp4", "mp4-720"…) promise a plain MP4 even when yt-dlp has to merge.
+        let merge_mp4 = job.format.starts_with("mp4");
+        let res = match ytdlp_run(bin, dir, url, fmt, s, &[], merge_mp4, ytdlp_name, cookies, cancel, progress) {
             Err(e) if e.to_string().contains("403") && !cancel.load(Ordering::SeqCst) => {
                 // a stream URL was refused: retry preferring the HLS formats, which don't need a PO token
                 progress(0.0, translate("Retrying…"));
                 let hls = format!("{}/{}", fmt.replace("bv*", "bv*[protocol^=m3u8]"), fmt);
-                ytdlp_run(bin, dir, url, &hls, s, &[], ytdlp_name, cookies, cancel, progress)
+                ytdlp_run(bin, dir, url, &hls, s, &[], merge_mp4, ytdlp_name, cookies, cancel, progress)
             }
             other => other,
         };
@@ -341,7 +398,7 @@ fn ytdlp_download(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, job: &
                 // videos made for kids are refused to yt-dlp's default clients;
                 // the iOS client still serves them (its HLS formats need no PO token)
                 progress(0.0, translate("Retrying…"));
-                match ytdlp_run(bin, dir, url, fmt, s, &["--extractor-args", YTDLP_IOS], ytdlp_name, cookies, cancel, progress) {
+                match ytdlp_run(bin, dir, url, fmt, s, &["--extractor-args", YTDLP_IOS], merge_mp4, ytdlp_name, cookies, cancel, progress) {
                     Err(e2) if e2.to_string() == "cancelled" => Err(e2),
                     Err(_) if !cancel.load(Ordering::SeqCst) => {
                         // yt-dlp found no formats either: download the HLS manifest the
@@ -350,7 +407,7 @@ fn ytdlp_download(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, job: &
                             Ok(manifest) => {
                                 let fmt = if job.format == "single" { "bv*+ba/b".to_string() } else { fmt.to_string() };
                                 let name = ytdlp_name.map(str::to_string).unwrap_or_else(|| format!("{} [{}]", sanitize(&job.video.title).trim_end_matches('.').replace('%', "%%"), job.video.id));
-                                ytdlp_run(bin, dir, &manifest, &fmt, s, &[], Some(&name), cookies, cancel, progress)
+                                ytdlp_run(bin, dir, &manifest, &fmt, s, &[], merge_mp4, Some(&name), cookies, cancel, progress)
                                     .map_err(|e3| if e3.to_string() == "cancelled" { e3 } else { e })
                             }
                             Err(_) => Err(e),
@@ -377,10 +434,13 @@ pub fn retry_with_ios(err: &str) -> bool {
 /// `name`: the file name without extension, when the URL isn't a YouTube page
 /// (yt-dlp would otherwise name the file after the manifest).
 #[allow(clippy::too_many_arguments)]
-fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::Settings, extra: &[&str], name: Option<&str>, cookies: Option<&std::path::Path>, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyhow::Result<String> {
+fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::Settings, extra: &[&str], merge_mp4: bool, name: Option<&str>, cookies: Option<&std::path::Path>, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyhow::Result<String> {
     {
         let mut cmd = Command::new(bin);
         cmd.args(extra);
+        if merge_mp4 {
+            cmd.args(["--merge-output-format", "mp4"]);
+        }
         if let Some(c) = cookies {
             cmd.arg("--cookies").arg(c);
         }
@@ -393,9 +453,9 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
         if let Some(ff) = ffmpeg_path().filter(|f| f != "ffmpeg") {
             cmd.arg("--ffmpeg-location").arg(ff);
         }
-        if s.ipv4_only {
-            // YouTube's bot check is triggered far more often on IPv6
-            cmd.arg("--force-ipv4");
+        // "Use IPv4 only", or the other family after a bot check passed by switching
+        if let Some(flag) = crate::api::http::ytdlp_family_arg() {
+            cmd.arg(flag);
         }
         // --print makes yt-dlp quiet, so progress is asked for explicitly in a fixed format.
         // Fragments and chunks download in parallel, which is much faster than one stream.
@@ -407,18 +467,32 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
                 None => dir.join("%(title).150B [%(id)s].%(ext)s"),
             })
             .args(["--print", "after_move:filepath"])
-            .arg(url)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .arg(url);
+        // Not Stdio::piped(): Rust makes those asynchronous on Windows, and reading them to
+        // the end ended the whole app on Windows 11 25H2 (#635). These are plain pipes.
+        let (stdout, out_end) = std::io::pipe()?;
+        let (stderr, err_end) = std::io::pipe()?;
+        cmd.stdin(Stdio::null()).stdout(out_end).stderr(err_end);
         if s.sponsorblock && ffmpeg_path().is_some() {
             cmd.args(["--sponsorblock-mark", "all"]);
         }
         hide_window(&mut cmd);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let started = std::time::SystemTime::now();
         let mut child = cmd.spawn()?;
+        drop(cmd); // it holds the writing ends, and reading wouldn't end while they're open
         progress(0.0, translate("Getting video info…"));
-        let stdout = child.stdout.take().unwrap();
+        // read on another thread: cancelling works while yt-dlp is quiet too
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         // drain stderr on its own thread so a chatty yt-dlp can't block on a full pipe
-        let stderr = child.stderr.take().unwrap();
         let err_reader = std::thread::spawn(move || {
             let mut b = Vec::new();
             let _ = std::io::Read::read_to_end(&mut BufReader::new(stderr), &mut b);
@@ -427,11 +501,17 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
         let mut final_path = String::new();
         // video and audio arrive one after the other: weight them 90 / 10
         let (mut phase, mut last_pct) = (0u32, 0.0f32);
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        loop {
             if cancel.load(Ordering::SeqCst) {
-                let _ = child.kill();
+                kill_tree(&mut child);
+                remove_leftovers(dir, url, name, started);
                 anyhow::bail!("cancelled");
             }
+            let line = match lines.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(line) => line,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            };
             if let Some(rest) = line.strip_prefix("[dl]") {
                 let mut parts = rest.trim().split('|');
                 let pct = parts.next().and_then(|p| p.trim().trim_end_matches('%').parse::<f32>().ok()).unwrap_or(0.0);
@@ -462,6 +542,43 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
     }
 }
 
+/// Stops yt-dlp and what it started: its single-file build runs as two processes, with
+/// FFmpeg as another, and ending only the first leaves the rest downloading.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/T", "/F", "/PID"]).arg(child.id().to_string());
+        hide_window(&mut cmd);
+        let _ = cmd.output();
+    }
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-KILL", "--"]).arg(format!("-{}", child.id())).output();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Whether `file` is something yt-dlp was still working on for this download: a part, a
+/// fragment, or a separate video or audio stream that wasn't joined yet.
+fn is_leftover(file: &str, url: &str, name: Option<&str>) -> bool {
+    let rest = match name {
+        Some(n) => file.strip_prefix(n).and_then(|r| r.strip_prefix('.')),
+        None => url.rsplit_once("v=").and_then(|(_, id)| file.split_once(&format!("[{id}]."))).map(|(_, r)| r),
+    };
+    let Some(rest) = rest else { return false };
+    let stream = rest.strip_prefix('f').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.contains('.'));
+    stream || rest.ends_with(".part") || rest.ends_with(".ytdl") || rest.contains(".part-Frag") || rest.starts_with("temp.")
+}
+
+fn remove_leftovers(dir: &std::path::Path, url: &str, name: Option<&str>, since: std::time::SystemTime) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let ours = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= since);
+        if ours && is_leftover(&e.file_name().to_string_lossy(), url, name) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Without yt-dlp: progressive (muxed) stream or audio-only stream.
 fn native_download(job: &Job, dir: &std::path::Path, name: Option<&str>, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyhow::Result<String> {
     let info = streams::get_streams(&job.video.id)?;
@@ -474,12 +591,19 @@ fn native_download(job: &Job, dir: &std::path::Path, name: Option<&str>, cancel:
     };
     let stem = name.map(str::to_string).unwrap_or_else(|| format!("{} [{}]", sanitize(&info.title), job.video.id));
     let path = dir.join(format!("{stem}.{ext}"));
-    let mut f = std::fs::File::create(&path)?;
-    crate::api::http::download_to(&fmt.url, &mut f, |done, total| {
+    // under another name until it's complete, so a stopped download doesn't look like a video
+    let part = dir.join(format!("{stem}.{ext}.part"));
+    let mut f = std::fs::File::create(&part)?;
+    let res = crate::api::http::download_to(&fmt.url, &mut f, |done, total| {
         let p = total.map(|t| done as f32 / t as f32).unwrap_or(0.0);
         progress(p, &format!("{:.1} MB", done as f64 / 1e6));
         !cancel.load(Ordering::SeqCst)
-    })?;
+    });
+    drop(f);
+    if let Err(e) = res.map_err(anyhow::Error::from).and_then(|_| Ok(std::fs::rename(&part, &path)?)) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -841,6 +965,7 @@ fn repaint_while(flag: &'static AtomicBool, cx: &mut App) {
     .detach();
 }
 
+#[cfg(test)]
 fn download_github_asset((repo, release, name): (&str, &str, &str), dest: &std::path::Path) -> anyhow::Result<()> {
     download_github_asset_progress((repo, release, name), dest, None)
 }
@@ -1054,13 +1179,13 @@ mod kids_download_tests {
         let url = "https://www.youtube.com/watch?v=e_04ZrNroTo";
         let fmt = "bv*[height<=360]+ba/b[height<=360]/b";
         // the retry clients (iOS, and Android, the one still served these since late 2026)
-        let path = match super::ytdlp_run(&bin, &dir, url, fmt, &s, &["--extractor-args", super::YTDLP_IOS], None, None, &cancel, &|p, d| println!("{p:.2} {d}")) {
+        let path = match super::ytdlp_run(&bin, &dir, url, fmt, &s, &["--extractor-args", super::YTDLP_IOS], false, None, None, &cancel, &|p, d| println!("{p:.2} {d}")) {
             Ok(path) => path,
             Err(e) => {
                 println!("yt-dlp iOS/Android: {e}");
                 let manifest = crate::api::streams::ios_hls_manifest("e_04ZrNroTo").unwrap();
                 let name = format!("{} [e_04ZrNroTo]", super::sanitize("Kids: test / video?").replace('%', "%%"));
-                super::ytdlp_run(&bin, &dir, &manifest, fmt, &s, &[], Some(&name), None, &cancel, &|p, d| println!("{p:.2} {d}")).unwrap()
+                super::ytdlp_run(&bin, &dir, &manifest, fmt, &s, &[], false, Some(&name), None, &cancel, &|p, d| println!("{p:.2} {d}")).unwrap()
             }
         };
         println!("{path}");
@@ -1071,8 +1196,97 @@ mod kids_download_tests {
 }
 
 #[cfg(test)]
+mod ytdlp_live_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    /// network + yt-dlp: cargo test ytdlp_live -- --ignored
+    #[::core::prelude::v1::test]
+    #[ignore]
+    fn a_download_finishes_and_a_cancelled_one_leaves_nothing() {
+        let bin = crate::api::streams::ytdlp_path().expect("yt-dlp");
+        let s = crate::store::Settings::default();
+        let dir = std::env::temp_dir().join(format!("st-ytdlp-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |id: &str, fmt: &str, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)| {
+            super::ytdlp_run(&bin, &dir, &format!("https://www.youtube.com/watch?v={id}"), fmt, &s, &[], false, None, None, cancel, progress)
+        };
+        let path = run("jNQXAC9IVRw", "ba/b", &AtomicBool::new(false), &|_, _| {}).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 100_000, "{path}");
+
+        let cancel = AtomicBool::new(false);
+        let res = run("aqz-KE-bpKQ", "bv[height<=2160]", &cancel, &|p, _| {
+            if p > 0.0 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        });
+        assert!(res.is_err() && cancel.load(Ordering::SeqCst), "{res:?}");
+        let names = || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect::<Vec<_>>();
+        assert_eq!(names().len(), 1, "{:?}", names());
+        // nothing goes on writing after it was stopped
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(names().len(), 1, "{:?}", names());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    #[test]
+    fn the_mp4_choice_prefers_h264_and_aac() {
+        let f = super::ytdlp_format("mp4");
+        assert!(f.starts_with("bv*[height<=1080][vcodec^=avc1][ext=mp4]+ba[acodec^=mp4a][ext=m4a]"));
+        // the muxed fallback is an MP4 too, so the option never returns WebM
+        assert!(f.ends_with("/b[height<=1080][ext=mp4]"), "{f}");
+    }
+
+    #[test]
+    fn the_smaller_mp4_choices_keep_the_codecs_and_the_container() {
+        let f = super::ytdlp_format("mp4-720");
+        assert!(f.starts_with("bv*[height<=720][vcodec^=avc1][ext=mp4]+ba[acodec^=mp4a][ext=m4a]"), "{f}");
+        assert!(f.ends_with("/b[height<=720][ext=mp4]"), "{f}");
+    }
+
+    #[test]
+    fn every_quality_choice_is_capped_at_the_height_in_its_name() {
+        for (id, height) in [("1080", 1080), ("mp4", 1080), ("mp4-720", 720), ("mp4-480", 480), ("mp4-360", 360), ("720", 720), ("480", 480)] {
+            let f = super::ytdlp_format(id);
+            assert!(f.contains(&format!("height<={height}")), "{id}: {f}");
+        }
+    }
+
+    #[test]
+    fn the_quality_choices_keep_their_selectors() {
+        assert_eq!(super::ytdlp_format("best"), "bv*+ba/b");
+        assert_eq!(super::ytdlp_format("720"), "bv*[height<=720]+ba/b[height<=720]/b");
+        assert_eq!(super::ytdlp_format("audio"), "bestaudio[ext=m4a]/bestaudio");
+    }
+}
+
+#[cfg(test)]
 mod name_tests {
     use crate::api::types::VideoItem;
+
+    #[test]
+    fn long_names_fit_in_255_bytes() {
+        for title in ["न".repeat(150), "😀".repeat(150), "a".repeat(400)] {
+            let name = super::sanitize(&title);
+            assert!(!name.is_empty() && name.len() <= 200, "{}", name.len());
+        }
+    }
+
+    #[test]
+    fn only_unfinished_files_of_a_cancelled_download_are_removed() {
+        let url = "https://www.youtube.com/watch?v=ghg9q7ptPtg";
+        for f in ["T [ghg9q7ptPtg].f399.mp4.part", "T [ghg9q7ptPtg].f399.mp4", "T [ghg9q7ptPtg].f251.webm.part-Frag3", "T [ghg9q7ptPtg].mp4.ytdl", "T [ghg9q7ptPtg].temp.mp4"] {
+            assert!(super::is_leftover(f, url, None), "{f}");
+        }
+        for f in ["T [ghg9q7ptPtg].mp4", "T [ghg9q7ptPtg].srt", "T [6YIsxfqqMiU].f399.mp4.part", "notes.part"] {
+            assert!(!super::is_leftover(f, url, None), "{f}");
+        }
+        assert!(super::is_leftover("My video.f137.mp4", url, Some("My video")));
+        assert!(!super::is_leftover("My video.mp4", url, Some("My video")));
+        assert!(!super::is_leftover("My video 2.f137.mp4", url, Some("My video")));
+    }
 
     #[test]
     fn fills_in_the_file_name_template() {

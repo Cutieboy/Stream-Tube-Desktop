@@ -19,6 +19,8 @@ pub struct Entry {
     pub video: VideoItem,
     pub progress: Option<Position>,
     pub removal_token: Option<String>,
+    /// The day heading YouTube files it under ("Today", "Yesterday", …).
+    pub day: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,7 +83,13 @@ impl Account {
                 if let Some(sts) = super::web::reporting::sts() {
                     body["playbackContext"] = json!({ "contentPlaybackContext": { "signatureTimestamp": sts, "html5Preference": "HTML5_PREF_WANTS" } });
                 }
-                s.call("player", body)
+                let r = s.call("player", body)?;
+                // expired cookies still get a player response, with no account behind it
+                if super::web::logged_out(&r) {
+                    super::web::mark_expired();
+                    anyhow::bail!("YouTube refused the browser session");
+                }
+                Ok(r)
             }
             Session::Tv(s) => {
                 let token = s.access_token()?;
@@ -103,7 +111,7 @@ impl Account {
     /// The client a stats ping claims to come from, matching `player_response`.
     pub(super) fn ping_client(&self) -> (&'static str, &'static str, &'static str) {
         match &self.0 {
-            Session::Web(_) => ("WEB", web::WEB_VERSION, "DESKTOP"),
+            Session::Web(_) => ("WEB", super::web::reporting::web_client_version(), "DESKTOP"),
             Session::Tv(_) => ("TVHTML5", super::streams::TV5_VERSION, "TV"),
         }
     }
@@ -118,12 +126,8 @@ impl Account {
             self.if_current(|| ()).is_some(),
             "YouTube history account changed"
         );
-        if matches!(self.0, Session::Web(_))
-            && response
-                .pointer("/responseContext/mainAppWebResponseContext/loggedOut")
-                .and_then(Value::as_bool)
-                == Some(true)
-        {
+        if matches!(self.0, Session::Web(_)) && super::web::logged_out(&response) {
+            super::web::mark_expired();
             return Err(anyhow!(
                 "YouTube refused the browser session. Connect it again."
             ));
@@ -201,21 +205,45 @@ impl Account {
         Ok(())
     }
 
-    pub fn remove(&self, video_id: &str, token: &str) -> Result<()> {
+    /// Sends one menu feedback token and requires YouTube to have processed it.
+    fn send_feedback(&self, token: &str) -> Result<()> {
         let response = self.call("feedback", json!({ "feedbackTokens": [token] }))?;
         if response
             .pointer("/feedbackResponses/0/isProcessed")
             .and_then(Value::as_bool)
             == Some(false)
         {
-            return Err(anyhow!("YouTube did not remove this video"));
+            return Err(anyhow!("YouTube did not accept the feedback"));
         }
+        Ok(())
+    }
+
+    /// Sends a menu feedback action for this account, such as "Not interested".
+    /// The token comes from the item's menu in a browse response.
+    pub fn feedback(&self, token: &str) -> Result<()> {
+        self.send_feedback(token)
+    }
+
+    pub fn remove(&self, video_id: &str, token: &str) -> Result<()> {
+        self.send_feedback(token)?;
         self.if_current(|| crate::store::try_history_remove(video_id))
             .ok_or_else(|| anyhow!("YouTube history account changed"))?
     }
 }
 
 fn parse_page(response: &Value) -> Page {
+    // the web history is one section per day, headed "Today", "Yesterday", …
+    let mut days = std::collections::HashMap::new();
+    let mut sections = Vec::new();
+    super::json::find_all(response, "itemSectionRenderer", &mut sections);
+    for section in sections {
+        let day = super::json::opt_text(section.pointer("/header/itemSectionHeaderRenderer/title"));
+        if let Some(day) = day.filter(|day| !day.is_empty()) {
+            innertube::collect_items_with_video_nodes(section, |video, _| {
+                days.entry(video.id.clone()).or_insert_with(|| day.clone());
+            });
+        }
+    }
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
     let mut collect = |video: &VideoItem, node: &Value| {
@@ -224,6 +252,7 @@ fn parse_page(response: &Value) -> Page {
                 video: video.clone(),
                 progress: position(video, node),
                 removal_token: removal_token(node),
+                day: days.get(&video.id).cloned(),
             });
         }
     };
@@ -291,21 +320,7 @@ fn position(video: &VideoItem, node: &Value) -> Option<Position> {
 }
 
 fn removal_token(node: &Value) -> Option<String> {
-    let mut items = Vec::new();
-    super::json::find_all(node, "menuServiceItemRenderer", &mut items);
-    super::json::find_all(node, "listItemViewModel", &mut items);
-    items.into_iter().find_map(|item| {
-        let icon = find(item, "iconType")
-            .or_else(|| find(item, "imageName"))
-            .and_then(Value::as_str);
-        if !matches!(icon, Some("DELETE" | "REMOVE_FROM_HISTORY")) {
-            return None;
-        }
-        find(item, "feedbackEndpoint")?
-            .get("feedbackToken")?
-            .as_str()
-            .map(str::to_owned)
-    })
+    super::json::feedback_token(node, &["DELETE", "REMOVE_FROM_HISTORY"])
 }
 
 #[cfg(test)]
@@ -355,6 +370,30 @@ mod tests {
         let tv = page.entries[1].progress.unwrap();
         assert_eq!((tv.seconds, tv.precision), (180.0, 6.0));
         assert!(page.entries[2].progress.is_none());
+    }
+
+    #[test]
+    fn files_entries_under_their_day_and_keeps_shorts() {
+        let response = json!({"contents": [
+            {"itemSectionRenderer": {
+                "header": {"itemSectionHeaderRenderer": {"title": {"runs": [{"text": "Today"}]}}},
+                "contents": [
+                    {"reelShelfRenderer": {"items": [{"reelItemRenderer": {"videoId": "shortToday1"}}]}},
+                    {"videoRenderer": {"videoId": "videoToday1", "title": {"simpleText": "Video"}}}
+                ]
+            }},
+            {"itemSectionRenderer": {
+                "header": {"itemSectionHeaderRenderer": {"title": {"simpleText": "Yesterday"}}},
+                "contents": [{"videoRenderer": {"videoId": "videoYday01", "title": {"simpleText": "Old"}}}]
+            }}
+        ]});
+        let page = parse_page(&response);
+        let got: Vec<_> = page.entries.iter().map(|e| (e.video.id.as_str(), e.video.is_short, e.day.as_deref())).collect();
+        assert_eq!(got, [
+            ("shortToday1", true, Some("Today")),
+            ("videoToday1", false, Some("Today")),
+            ("videoYday01", false, Some("Yesterday")),
+        ]);
     }
 
     #[test]

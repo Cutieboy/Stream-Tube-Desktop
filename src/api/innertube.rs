@@ -45,6 +45,21 @@ pub fn collect_items(v: &Value) -> Page {
 pub(super) fn collect_items_with_video_nodes(v: &Value, mut node: impl FnMut(&VideoItem, &Value)) -> Page {
     let mut page = Page::default();
     walk_items(v, &mut page, &mut node);
+    for item in &mut page.items {
+        match item {
+            Item::Video(v) => {
+                crate::api::json::one_line(&mut v.title);
+                crate::api::json::one_line(&mut v.channel_name);
+            }
+            Item::Channel(c) => crate::api::json::one_line(&mut c.name),
+            Item::Playlist(p) => {
+                crate::api::json::one_line(&mut p.title);
+                if let Some(name) = p.channel_name.as_mut() {
+                    crate::api::json::one_line(name);
+                }
+            }
+        }
+    }
     page
 }
 
@@ -58,25 +73,29 @@ fn walk_items(v: &Value, page: &mut Page, node: &mut impl FnMut(&VideoItem, &Val
                 match k.as_str() {
                     "videoRenderer" | "compactVideoRenderer" | "gridVideoRenderer" | "playlistVideoRenderer"
                     | "playlistPanelVideoRenderer" | "videoWithContextRenderer" => {
-                        if let Some(vi) = parse_video_renderer(c) {
+                        if let Some(mut vi) = parse_video_renderer(c) {
+                            vi.feedback_token = super::json::feedback_token(c, &["NOT_INTERESTED"]);
                             node(&vi, c);
                             page.items.push(Item::Video(vi));
                         }
                     }
                     "reelItemRenderer" => {
-                        if let Some(vi) = parse_reel_item(c) {
+                        if let Some(mut vi) = parse_reel_item(c) {
+                            vi.feedback_token = super::json::feedback_token(c, &["NOT_INTERESTED"]);
                             node(&vi, c);
                             page.items.push(Item::Video(vi));
                         }
                     }
                     "shortsLockupViewModel" => {
-                        if let Some(vi) = parse_shorts_lockup(c) {
+                        if let Some(mut vi) = parse_shorts_lockup(c) {
+                            vi.feedback_token = super::json::feedback_token(c, &["NOT_INTERESTED"]);
                             node(&vi, c);
                             page.items.push(Item::Video(vi));
                         }
                     }
                     "tileRenderer" => {
-                        if let Some(v) = parse_tile(c) {
+                        if let Some(mut v) = parse_tile(c) {
+                            v.feedback_token = super::json::feedback_token(c, &["NOT_INTERESTED"]);
                             node(&v, c);
                             page.items.push(Item::Video(v));
                         }
@@ -87,8 +106,9 @@ fn walk_items(v: &Value, page: &mut Page, node: &mut impl FnMut(&VideoItem, &Val
                         }
                     }
                     "lockupViewModel" => {
-                        if let Some(it) = parse_lockup(c) {
-                            if let Item::Video(video) = &it {
+                        if let Some(mut it) = parse_lockup(c) {
+                            if let Item::Video(video) = &mut it {
+                                video.feedback_token = super::json::feedback_token(c, &["NOT_INTERESTED"]);
                                 node(video, c);
                             }
                             page.items.push(it);
@@ -168,6 +188,15 @@ pub(crate) fn parse_tile(t: &Value) -> Option<VideoItem> {
         for item in line.pointer("/lineRenderer/items").and_then(Value::as_array).into_iter().flatten() {
             let r = item.get("lineItemRenderer").unwrap_or(item);
             let tx = r.get("text").map(text).unwrap_or_default();
+            // the TV's short forms ("830", "1 sa. önce") say it in full words in the
+            // accessibility label ("830 görüntüleme", "1 saat önce"), which the
+            // views/date reading below understands
+            let tx = r
+                .pointer("/text/accessibility/accessibilityData/label")
+                .and_then(Value::as_str)
+                .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+                .map(str::to_string)
+                .unwrap_or(tx);
             if channel_id.is_none() {
                 channel_id = find(r, "browseEndpoint").and_then(|b| b.get("browseId")).and_then(Value::as_str).map(str::to_string);
             }
@@ -191,7 +220,7 @@ pub(crate) fn parse_tile(t: &Value) -> Option<VideoItem> {
         .cloned();
     let views = parts
         .iter()
-        .find(|p| p.to_lowercase().contains("view") || p.to_lowercase().contains("watching"))
+        .find(|p| p.to_lowercase().contains("view") || p.to_lowercase().contains("watching") || is_count_text(&p.to_lowercase()))
         .or_else(|| {
             parts.iter().skip(1).find(|p| Some(*p) != published.as_ref() && p.chars().next().is_some_and(|c| c.is_ascii_digit()))
         })
@@ -231,6 +260,7 @@ pub(crate) fn parse_tile(t: &Value) -> Option<VideoItem> {
         published_text: published,
         is_live,
         playlist_id: show_playlist,
+        is_members_only: crate::api::json::is_members_only(t),
         ..Default::default()
     })
 }
@@ -294,6 +324,8 @@ fn parse_video_renderer(r: &Value) -> Option<VideoItem> {
         is_short,
         is_upcoming,
         playlist_id: None,
+        is_members_only: crate::api::json::is_members_only(r),
+        feedback_token: None,
     })
 }
 
@@ -342,6 +374,16 @@ fn parse_shorts_lockup(r: &Value) -> Option<VideoItem> {
     })
 }
 
+/// View and viewer counts in the languages YouTube answers in, besides
+/// English ("61 Mn görüntüleme", "1,2 B izleyici", "3 M de vues").
+fn is_count_text(low: &str) -> bool {
+    const WORDS: [&str; 16] = [
+        "görüntüleme", "izleyici", "izlen", "bekleniyor", "vue", "aufruf", "visualiz", "vista", "weergave", "spectat", "zuschau",
+        "visning", "просмотр", "перегляд", "vizion", "wyświetl",
+    ];
+    low.starts_with(|c: char| c.is_ascii_digit()) && WORDS.iter().any(|w| low.contains(w))
+}
+
 fn parse_lockup(l: &Value) -> Option<Item> {
     if is_ad(l) {
         return None;
@@ -377,7 +419,25 @@ fn parse_lockup(l: &Value) -> Option<Item> {
         .and_then(Value::as_array)
     {
         for row in rows {
-            for part in row.get("metadataParts").and_then(Value::as_array).into_iter().flatten() {
+            let Some(parts) = row.get("metadataParts").and_then(Value::as_array) else {
+                continue;
+            };
+            if ctype == "LOCKUP_CONTENT_TYPE_VIDEO"
+                && let [count, date] = parts.as_slice()
+                && find(row, "browseEndpoint").is_none()
+                && let Some(count_text) = opt_text(count.get("text"))
+                && count_text.contains(char::is_numeric)
+                && let Some(date_text) = opt_text(date.get("text"))
+                && (date.get("accessibilityLabel").is_some()
+                    || parse_relative_time(&date_text).is_some())
+            {
+                let mut label = opt_text(count.get("accessibilityLabel")).unwrap_or(count_text);
+                one_line(&mut label);
+                views = Some(label);
+                published = Some(date_text);
+                continue;
+            }
+            for part in parts {
                 let Some(tx) = part.pointer("/text/content").and_then(Value::as_str) else { continue };
                 let tx = tx.trim().to_string();
                 if tx.is_empty() {
@@ -390,9 +450,14 @@ fn parse_lockup(l: &Value) -> Option<Item> {
                 if let Some(b) = browse.filter(|b| b.starts_with("UC")) {
                     channel_name = Some(tx);
                     channel_id = Some(b.to_string());
-                } else if low.contains("view") || low.contains("watching") || low.contains("waiting") {
+                } else if low.contains("view") || low.contains("watching") || low.contains("waiting") || is_count_text(&low) {
                     views = Some(tx);
-                } else if low.contains("ago") || low.contains("streamed") || low.contains("premiere") || low.contains("scheduled") {
+                } else if low.contains("ago")
+                    || low.contains("streamed")
+                    || low.contains("premiere")
+                    || low.contains("scheduled")
+                    || parse_relative_time(&tx).is_some()
+                {
                     published = Some(tx);
                 } else {
                     others.push(tx);
@@ -408,6 +473,8 @@ fn parse_lockup(l: &Value) -> Option<Item> {
     }
     let avatar = meta
         .pointer("/image/decoratedAvatarViewModel/avatar/avatarViewModel/image")
+        // a video by several channels has a stack of avatars (#673)
+        .or_else(|| find(meta.get("image")?, "avatarStackViewModel")?.pointer("/avatars/0/avatarViewModel/image"))
         .and_then(small_thumb);
     if channel_id.is_none() {
         // TV lockups keep the channel link in the long-press menu
@@ -420,7 +487,9 @@ fn parse_lockup(l: &Value) -> Option<Item> {
             .map(str::to_string);
     }
     if channel_name.is_none() {
-        channel_name = others.first().cloned();
+        // a channel's own video list has no channel part: don't take the view
+        // count ("61 Mn görüntüleme") for the channel name
+        channel_name = others.iter().find(|o| !o.starts_with(|c: char| c.is_ascii_digit())).cloned();
     }
     match ctype {
         "LOCKUP_CONTENT_TYPE_VIDEO" | "LOCKUP_CONTENT_TYPE_MUSIC" | "LOCKUP_CONTENT_TYPE_SHORT" => {
@@ -461,6 +530,7 @@ fn parse_lockup(l: &Value) -> Option<Item> {
                 is_live,
                 is_upcoming,
                 is_short,
+                is_members_only: crate::api::json::is_members_only(l),
                 ..Default::default()
             }))
         }
@@ -829,6 +899,7 @@ pub fn channel(channel_id: &str, tab_params: Option<&str>) -> Result<ChannelPage
     let mut info = ChannelItem { id: channel_id.to_string(), ..Default::default() };
     if let Some(md) = r.pointer("/metadata/channelMetadataRenderer") {
         info.name = s(md, "/title").unwrap_or_default();
+        crate::api::json::one_line(&mut info.name);
         info.description = s(md, "/description");
         info.avatar = md.get("avatar").and_then(best_thumb);
         if let Some(ext) = s(md, "/externalId") {
@@ -1116,6 +1187,20 @@ fn description_link_url(command: &Value) -> Option<String> {
         }
         return Some(url);
     }
+    if let Some(raw) = command.pointer("/urlEndpoint/url").and_then(Value::as_str) {
+        let resolved = if raw.contains("youtube.com/redirect") || raw.starts_with("/redirect?") {
+            raw.split(['?', '&'])
+                .find_map(|kv| kv.strip_prefix("q="))
+                .map(crate::api::http::urldecode)
+                .unwrap_or_else(|| raw.to_string())
+        } else {
+            raw.to_string()
+        };
+        if resolved.starts_with("http://") || resolved.starts_with("https://") {
+            return Some(resolved);
+        }
+        return None;
+    }
     let browse = command.pointer("/browseEndpoint/browseId")?.as_str()?;
     if let Some(list) = browse.strip_prefix("VL").filter(|id| is_browse_id(id)) {
         Some(format!("https://www.youtube.com/playlist?list={list}"))
@@ -1158,6 +1243,26 @@ fn description_links(attributed: &Value, text: &str) -> Vec<DescriptionLink> {
         true
     });
     links
+}
+
+/// The watch page's details, with an "Up next" column even when YouTube sends
+/// none: it does that for some videos, often past live streams with a chat
+/// replay (#350), and then the channel's latest uploads stand in, so autoplay
+/// still has a next video. (Recommendations use `watch_next`: they want only
+/// YouTube's own related videos.)
+pub fn watch_page(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo> {
+    let mut w = watch_next(video_id, playlist_id)?;
+    if w.related.is_empty() && !w.channel.id.is_empty() {
+        if let Ok(uploads) = channel(&w.channel.id, Some(crate::feed::VIDEOS_TAB)) {
+            w.related = uploads
+                .page
+                .items
+                .into_iter()
+                .filter(|item| matches!(item, Item::Video(v) if v.id != video_id))
+                .collect();
+        }
+    }
+    Ok(w)
 }
 
 pub fn watch_next(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo> {
@@ -1344,6 +1449,8 @@ pub fn watch_next(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo
             w.title = title;
         }
     }
+    crate::api::json::one_line(&mut w.title);
+    crate::api::json::one_line(&mut w.channel.name);
     Ok(w)
 }
 
@@ -1474,11 +1581,37 @@ pub(crate) fn post_comment(account: &std::sync::Arc<()>, params: &str, text: &st
     Ok(())
 }
 
+/// Posts a reply. youtube.com's reply box sends its `createReplyParams` to
+/// `create_comment_reply`; params from an older reply box, which carried
+/// `createCommentParams`, still go to `create_comment`.
+pub(crate) fn post_reply(account: &std::sync::Arc<()>, params: &str, text: &str) -> Result<()> {
+    let text = text.trim();
+    anyhow::ensure!(!text.is_empty(), "Enter a comment first");
+    let response = super::web::web_call_for_session(
+        account, "comment/create_comment_reply", json!({ "createReplyParams": params, "commentText": text }),
+    );
+    match response {
+        Ok(r) if r.get("error").is_none() => Ok(()),
+        _ => post_comment(account, params, text),
+    }
+}
+
 pub(crate) fn react_to_comment(account: &std::sync::Arc<()>, actions: &[String]) -> Result<()> {
     anyhow::ensure!(!actions.is_empty(), "This comment has no reaction command");
     let response = super::web::web_call_for_session(account, "comment/perform_comment_action", json!({ "actions": actions }))?;
     anyhow::ensure!(response.get("error").is_none(), "YouTube refused the reaction");
     Ok(())
+}
+
+/// What a comment's reply box posts with: the reply button's `createReplyParams` (the
+/// Reply button never showed while only `createCommentParams` was looked for).
+fn reply_params(node: &Value) -> Option<String> {
+    find(node, "createCommentReplyEndpoint")
+        .and_then(|e| e.get("createReplyParams"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| create_comment_params(node))
 }
 
 fn create_comment_params(node: &Value) -> Option<String> {
@@ -1571,7 +1704,7 @@ fn parse_comments(r: &Value) -> CommentPage {
                 let actions = CommentActions {
                     like: reaction_actions(surface.and_then(|s| s.get("likeCommand"))),
                     unlike: reaction_actions(surface.and_then(|s| s.get("unlikeCommand"))),
-                    reply: surface.and_then(|s| s.get("replyCommand")).and_then(create_comment_params),
+                    reply: surface.and_then(|s| s.get("replyCommand")).and_then(reply_params),
                     liked,
                     unliked_count: s(&toolbar, "/likeCountNotliked").unwrap_or_default().trim().to_string(),
                     liked_count: s(&toolbar, "/likeCountLiked").unwrap_or_default().trim().to_string(),
@@ -1679,6 +1812,11 @@ mod tests {
         assert_eq!(comment.actions.unlike, ["unlike"]);
         assert_eq!(comment.actions.reply.as_deref(), Some("reply"));
         assert!(page.account.is_none());
+        // youtube.com's reply dialog: its button creates a reply, not a comment
+        let dialog = json!({ "innertubeCommand": { "createCommentReplyDialogEndpoint": { "dialog": { "commentReplyDialogRenderer": {
+            "replyButton": { "buttonRenderer": { "serviceEndpoint": { "createCommentReplyEndpoint": { "createReplyParams": "reply-params" } } } }
+        } } } } });
+        assert_eq!(reply_params(&dialog).as_deref(), Some("reply-params"));
     }
 
     fn lockup(id: &str, title: &str) -> Value {
@@ -1686,6 +1824,29 @@ mod tests {
             "contentId": id, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
             "metadata": { "lockupMetadataViewModel": { "title": { "content": title } } }
         }})
+    }
+
+    #[test]
+    fn channel_video_metadata_without_byline() {
+        for (views, date) in [
+            ("975 ألف مشاهدة", "قبل يومين"),
+            ("975K views", "2 days ago"),
+            ("조회수 97만회", "2일 전"),
+            ("129 тыс. просмотров", "1 г. назад"),
+        ] {
+            let mut card = lockup("video", "Title");
+            card["lockupViewModel"]["metadata"]["lockupMetadataViewModel"]["metadata"] = json!({
+                "contentMetadataViewModel": { "metadataRows": [{ "metadataParts": [
+                    { "text": { "content": views } },
+                    { "text": { "content": date }, "accessibilityLabel": date }
+                ] }] }
+            });
+            let page = collect_items(&card);
+            let video = page.items[0].as_video().unwrap();
+            assert_eq!(video.views_text.as_deref(), Some(views));
+            assert_eq!(video.published_text.as_deref(), Some(date));
+            assert!(video.channel_name.is_empty());
+        }
     }
 
     #[test]
@@ -1764,6 +1925,20 @@ mod tests {
             ("Channel", "https://www.youtube.com/channel/UCExample"),
         ]);
     }
+    #[test]
+    fn description_metadata_unwraps_external_urls() {
+        let text = "https://example.com/a… | https://example.org/b…";
+        let runs = json!({ "commandRuns": [
+            description_run(0, 22, json!({ "urlEndpoint": { "url": "https://www.youtube.com/redirect?event=video_description&q=https%3A%2F%2Fexample.com%2Fabc%3Fx%3D1" } })),
+            description_run(25, 22, json!({ "urlEndpoint": { "url": "https://example.org/bcd/efg" } })),
+        ] });
+        let links = description_links(&runs, text);
+        let links: Vec<_> = links.iter().map(|link| (&text[link.range.clone()], link.url.as_str())).collect();
+        assert_eq!(links, [
+            ("https://example.com/a…", "https://example.com/abc?x=1"),
+            ("https://example.org/b…", "https://example.org/bcd/efg"),
+        ]);
+    }
 
     #[test]
     fn description_metadata_ignores_invalid_and_overlapping_runs() {
@@ -1784,6 +1959,28 @@ mod tests {
     }
 
     #[test]
+    fn members_only_badge_in_any_language() {
+        // web lockup (channel Videos tab / playlists), label in the account's language
+        let lockup = json!({ "lockupViewModel": {
+            "contentId": "abc", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": { "lockupMetadataViewModel": { "title": { "content": "T" },
+                "metadata": { "contentMetadataViewModel": { "metadataRows": [
+                    { "badges": [{ "badgeViewModel": { "badgeText": "Endast medlemmar", "badgeStyle": "BADGE_MEMBERS_ONLY", "iconName": "SPONSORSHIP_STAR" } }] }
+                ] } } } } } });
+        // TV tile (signed-in feeds, playlists)
+        let tile = json!({ "tileRenderer": {
+            "contentId": "def", "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "T" }, "lines": [
+                { "lineRenderer": { "items": [{ "lineItemRenderer": { "badge": { "metadataBadgeRenderer": {
+                    "style": "BADGE_STYLE_TYPE_MEMBERS_ONLY", "label": "Endast medlemmar", "icon": { "iconType": "SPONSORSHIP_STAR" } } } } }] } }
+            ] } } } });
+        let plain = json!({ "videoRenderer": { "videoId": "ghi", "title": { "simpleText": "T" } } });
+        let items = collect_items(&json!({ "contents": [lockup, tile, plain] })).items;
+        let flags: Vec<_> = items.iter().filter_map(|i| i.as_video()).map(|v| (v.id.as_str(), v.is_members_only)).collect();
+        assert_eq!(flags, [("abc", true), ("def", true), ("ghi", false)]);
+    }
+
+    #[test]
     #[ignore]
     fn live_search() {
         let mut page = search("rust programming", &SearchFilter::default()).unwrap();
@@ -1801,6 +1998,17 @@ mod tests {
                 page = search_continue(page.continuation.as_deref().unwrap()).unwrap();
             }
         }
+    }
+
+    /// A past live stream YouTube sends no "Up next" for (#350): the channel's
+    /// uploads stand in.
+    #[test]
+    #[ignore]
+    fn live_watch_without_related() {
+        let w = watch_page("1dMuR5g0rlI", None).unwrap();
+        println!("{} related", w.related.len());
+        assert!(!w.related.is_empty());
+        assert!(w.related.iter().all(|i| !matches!(i, Item::Video(v) if v.id == "1dMuR5g0rlI")));
     }
 
     #[test]
@@ -2167,3 +2375,4 @@ mod channel_tab_tests {
         }
     }
 }
+
