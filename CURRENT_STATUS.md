@@ -1,11 +1,10 @@
 # Current Status — Stream Tube Native VOT
 
-## Milestone A — Server-Side `/video-translation/cache` Preflight — 2027-01-01
+## Milestone A — Server-Side `/video-translation/cache` Codec (Preflight Deferred) — 2027-01-01
 
-- **Implemented:** `/video-translation/cache` protobuf codec (`src/vot/proto.rs`) and fail-soft preflight (`src/vot/provider.rs`) after L1 local cache miss.
-- **Schema verified (`FOSWLY/vot.js` `yandex.proto`):** `VideoTranslationCacheRequest` (`url=1`, `duration=2`, `language=3`, `responseLanguage=4`), `VideoTranslationCacheResponse` (`default=1`, `cloning=2`), `VideoTranslationCacheItem` (`status=1` where `0=finished`, `2=waiting`, `3=error`, `remainingTime=2`, `message=3`, `unknown0=4`, `flags=5`).
-- **Behavior:** `default` and `cloning` are evaluated independently; OAuth header is attached only when `use_lively_voice` is `true`; errors/missing fields fall through to normal `/video-translation/translate`. Always follows up with `/video-translation/translate` for the actual URL/job ID.
-- **Tests:** `cargo test --locked --features native-vot vot::` (**61 passed; 0 failed; 5 ignored**).
+- **Implemented:** `/video-translation/cache` protobuf codec (`src/vot/proto.rs`) matching `FOSWLY/vot.js` `yandex.proto` (`VideoTranslationCacheRequest` fields 1–4, `VideoTranslationCacheResponse` `default=1`, `cloning=2`, `VideoTranslationCacheItem` `status=1` where `0=finished`, `2=waiting`, `3=error`, `remainingTime=2`, `message=3`, `unknown0=4`, `flags=5`).
+- **Deferred:** Production preflight invocation in `translate_video_with_audio_with_sleeper` was removed after audit because its result was discarded (`let _ =`) and `/video-translation/cache` returns no audio URL or translation ID. `check_translation_cache()`, `CACHE_PATH`, and `ServerCacheStatus` remain under `#[cfg(test)]` to preserve OAuth-isolation and codec tests.
+- **Claims:** No claim of reduced latency, fewer uploads, or improved time-to-first-audio.
 - **Scope:** Milestones B and C not started. Real-account OAuth / Live Voices E2E remains unverified.
 
 ## Upstream v1.2.5 Integration & Deployment — 2027-01-01

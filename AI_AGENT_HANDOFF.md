@@ -4,13 +4,12 @@
 
 > **After every source-code change, check the latest stable upstream release first, integrate it when newer, rebuild our fork with Native VOT, and deploy the fresh build over `D:\Programs\Stream Tube`.**
 
-## Milestone A — Server-Side `/video-translation/cache` Preflight — 2027-01-01
+## Milestone A — Server-Side `/video-translation/cache` Codec (Preflight Deferred) — 2027-01-01
 
 - **Branch / PR:** `integration/upstream-1.0.7` (PR #1, open in Draft). Upstream `v1.2.5` verified still latest stable.
-- **Scope:** Milestone A only (no Milestones B or C, no `on_partial`, no partial MP3 playback, no `src/player/controller.rs` changes).
-- **Changes:** Added `CacheRequest`, `CacheItem`, `CacheResponse`, `decode_cache_item`, and `decode_cache_response` in `src/vot/proto.rs` (matching `FOSWLY/vot.js` `yandex.proto`: `VideoTranslationCacheRequest` fields 1–4, `VideoTranslationCacheResponse` `default = 1`, `cloning = 2`, `VideoTranslationCacheItem` `status = 1` where `0 = finished`, `2 = waiting`, `3 = error`). Added `CACHE_PATH`, `ServerCacheStatus`, and fail-soft `YandexVotClient::check_translation_cache()` in `src/vot/provider.rs`, isolating `Authorization: OAuth <token>` to `use_lively_voice == true`.
-- **Verification:** `cargo test --locked --features native-vot vot::` (**61 passed; 0 failed; 5 ignored**).
-- **Note:** `/video-translation/cache` returns no audio URL or translation ID; normal `/video-translation/translate` always follows. Real-account OAuth / Live Voices E2E remains unverified.
+- **Scope:** Milestone A groundwork only (no Milestones B or C, no `on_partial`, no partial MP3 playback, no `src/player/controller.rs` changes).
+- **Changes:** Verified `/video-translation/cache` protobuf codec (`CacheRequest`, `CacheItem`, `CacheResponse`, `decode_cache_item`, `decode_cache_response`) is implemented in `src/vot/proto.rs` matching `FOSWLY/vot.js` `yandex.proto`. Following post-implementation audit, the unconditional `check_translation_cache()` call was removed from `translate_video_with_audio_with_sleeper` in `src/vot/provider.rs` because its result was discarded (`let _ =`). The helper and `CACHE_PATH`/`ServerCacheStatus` are retained under `#[cfg(test)]` to preserve OAuth-isolation and HTTP-error coverage without production dead-code warnings or an extra round-trip.
+- **Note:** Production preflight invocation is deferred because the cache endpoint returns no audio URL or translation ID and its result is not yet consumed. Do not claim reduced latency, fewer uploads, or improved time-to-first-audio. Real-account OAuth / Live Voices E2E remains unverified.
 
 ## Upstream v1.2.5 Integration & Deployment — 2027-01-01
 

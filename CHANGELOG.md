@@ -1,5 +1,11 @@
 # Changelog
 
+## 2027-01-01 — Milestone A follow-up: defer production `/video-translation/cache` preflight
+
+- Removed the unconditional `check_translation_cache()` call from `translate_video_with_audio_with_sleeper` in `src/vot/provider.rs` after audit found its result was discarded (`let _ =`).
+- Preserved the verified `/video-translation/cache` protobuf codec in `src/vot/proto.rs` and kept `check_translation_cache()`, `CACHE_PATH`, and `ServerCacheStatus` under `#[cfg(test)]` to retain OAuth-isolation and HTTP-error test coverage without production dead-code warnings.
+- Production preflight invocation is deferred; no latency, upload, or time-to-first-audio improvement is claimed.
+
 ## 2027-01-01 — Milestone A: server-side `/video-translation/cache` preflight
 
 - Added protobuf request/response types and decoders for Yandex `/video-translation/cache` in `src/vot/proto.rs` matching `FOSWLY/vot.js` `yandex.proto`.

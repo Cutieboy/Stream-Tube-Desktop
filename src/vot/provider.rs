@@ -27,6 +27,7 @@ const DEFAULT_CLIENT_KEY: &str = "bt8xH3VOlb4mqf0nqAibnDOoiPlXsisf";
 const API_ORIGIN_ENV: &str = "STREAMTUBE_VOT_API_ORIGIN";
 
 const SESSION_PATH: &str = "/session/create";
+#[cfg(test)]
 const CACHE_PATH: &str = "/video-translation/cache";
 const TRANSLATION_PATH: &str = "/video-translation/translate";
 const AUDIO_PATH: &str = "/video-translation/audio";
@@ -269,6 +270,7 @@ impl<T: BinaryTransport> YandexVotClient<T> {
     /// Server-side cache availability preflight (`/video-translation/cache`).
     /// Does not return an audio URL or translation ID; callers must still invoke
     /// `/video-translation/translate` to obtain playback state.
+    #[cfg(test)]
     pub(crate) fn check_translation_cache(
         &mut self,
         request: &TranslationRequest,
@@ -699,6 +701,7 @@ pub fn upload_audio_requested_video<T: BinaryTransport>(
     )
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ServerCacheStatus {
     Finished,
@@ -768,11 +771,6 @@ where
     let mut job = TranslationJob::new();
     job.start()
         .map_err(|_| anyhow::anyhow!("could not start VOT job"))?;
-    // Fail-soft server-side cache preflight (L2). Never blocks or breaks normal translation.
-    let _ = client.check_translation_cache(request);
-    if cancel.load(Ordering::SeqCst) {
-        bail!("cancelled");
-    }
 
     let mut consecutive_transient_errors = 0usize;
     let first_reply = loop {
@@ -1437,11 +1435,6 @@ mod tests {
                     },
                     TransportResponse {
                         status: 200,
-                        body: Vec::new(),
-                        retry_after: None,
-                    },
-                    TransportResponse {
-                        status: 200,
                         body: translation_response_with_remaining(2, translation_id, None, 0),
                         retry_after: None,
                     },
@@ -1531,11 +1524,6 @@ mod tests {
                         retry_after: None,
                     },
                     TransportResponse {
-                        status: 200,
-                        body: Vec::new(),
-                        retry_after: None,
-                    },
-                    TransportResponse {
                         status: 429,
                         body: Vec::new(),
                         retry_after: Some(Duration::from_secs(18)),
@@ -1597,11 +1585,6 @@ mod tests {
                         retry_after: None,
                     },
                     TransportResponse {
-                        status: 200,
-                        body: Vec::new(),
-                        retry_after: None,
-                    },
-                    TransportResponse {
                         status: 429,
                         body: Vec::new(),
                         retry_after: None,
@@ -1653,11 +1636,6 @@ mod tests {
                         body: vec![
                             0x0a, 0x08, b's', b'e', b's', b's', b'i', b'o', b'n', b'k', 0x10, 0x3c,
                         ],
-                        retry_after: None,
-                    },
-                    TransportResponse {
-                        status: 200,
-                        body: Vec::new(),
                         retry_after: None,
                     },
                     TransportResponse {
@@ -1775,7 +1753,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_preflight_is_fail_soft_on_http_error_and_proceeds_to_translate() {
+    fn cache_preflight_returns_err_on_http_error_and_is_not_called_by_translate() {
         let target_url = "https://example.invalid/ok.mp3";
         let mut client = YandexVotClient::new(
             "https://api.example.invalid",
@@ -1815,6 +1793,8 @@ mod tests {
             use_lively_voice: false,
             video_title: "Soft fixture".into(),
         };
+        assert!(client.check_translation_cache(&req).is_err());
+
         let done = translate_video_with_audio_with_sleeper(
             &mut client,
             &req,
@@ -1824,6 +1804,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(done.audio_url, target_url);
+        // Exactly 3 requests: session, explicit preflight above, and translate.
+        assert_eq!(client.transport.requests.len(), 3);
+        assert!(client.transport.requests[2]
+            .1
+            .ends_with("/video-translation/translate"));
     }
 
 }

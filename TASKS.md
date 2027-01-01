@@ -1,11 +1,11 @@
 # Tasks — Native VOT
 
-## Milestone A — Server-Side `/video-translation/cache` Preflight — 2027-01-01
+## Milestone A — Server-Side `/video-translation/cache` Codec (Preflight Deferred) — 2027-01-01
 
 - [x] Verify `/video-translation/cache` protobuf schema against `FOSWLY/vot.js` (`packages/shared/src/protos/yandex.proto`).
 - [x] Implement `CacheRequest`, `CacheItem`, `CacheResponse`, and decoders in `src/vot/proto.rs` with unit tests.
-- [x] Implement `CACHE_PATH`, `ServerCacheStatus`, and fail-soft `check_translation_cache()` in `src/vot/provider.rs` with OAuth isolation and mock tests.
-- [x] Pass `cargo test --locked --features native-vot vot::` (61 passed; 0 failed; 5 ignored).
+- [x] Remove unconditional `check_translation_cache()` call from `translate_video_with_audio_with_sleeper`; keep helper and OAuth-isolation tests under `#[cfg(test)]`.
+- [ ] Re-enable production preflight only when its result is actually consumed (no latency/upload reduction claimed).
 - [ ] Review Milestone A before starting Milestones B or C.
 
 ## Upstream v1.2.5 Integration & Deployment — 2027-01-01
